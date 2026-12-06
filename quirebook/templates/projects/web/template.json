@@ -1,0 +1,5 @@
+{
+  "description": "Web app with Node/npm: allowed npm scripts",
+  "first_prompt": "This is a new web app: {{name}}.\nGoal: {{description}}\n\nRead CLAUDE.md. Propose a stack, structure and a plan in a few steps, without writing any code yet. Once I approve them, create the project and complete the Structure and Commands sections of CLAUDE.md (keep it brief).",
+  "gitignore": ["node_modules/", "dist/", "build/", ".env", ".env.*", ".claude/settings.local.json"]
+}

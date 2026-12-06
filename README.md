@@ -1,0 +1,423 @@
+<p align="center"><img src="docs/logo.svg" width="96" alt="Quirebook logo"></p>
+
+# Quirebook
+
+**Sessions, pending work, handoffs and costs for Claude Code.** A *quire* is a set of sheets
+folded together and bound into a book: Quirebook binds your Claude Code sessions into one place
+where you find them, see what is left to do, continue them in a fresh session, share them
+across machines and people, and keep their cost under control.
+
+The command is `qb` (or `quirebook` in full; `cbs`, the old name, still works). Folders of
+earlier names (`~/.local/share/claudebooksession` or `…/quire`, and the same under `~/.config`
+and `~/.cache`) are renamed to `quirebook` the first time it runs, unless a server of an
+older version is still running.
+
+## Getting started
+
+```bash
+uv sync
+uv run qb ls                 # list sessions (most recent first)
+uv run qb serve              # web UI at http://127.0.0.1:8765
+```
+
+To have `qb` available everywhere: `uv tool install --editable .`
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `qb ls [-p project] [-s "words"] [-t tag]` | list with cost, prompts and context size |
+| `qb show <id>` | details: period, tokens, tools, modified files, prompts |
+| `qb show <id> -T [--tools]` | the conversation |
+| `qb rename <id> "New title"` | change the title (the same one `/rename` uses) |
+| `qb tag <id> work` | set a tag (`""` to remove it) |
+| `qb new -C <dir> -n "Title" -m "first message"` | new interactive session |
+| `qb new ... --bg` / `--print` / `--dry-run` | in the background / non-interactive / command only |
+| `qb template add <name> -C <dir> -n "Daily {date}" -m "..."` | save a template |
+| `qb new -t <name>` | new session from a template |
+| `qb resume <id> [--fork] [--remote]` | resume the session in its folder (`--remote`: also from claude.ai/code and the Claude app) |
+| `qb tree [<id>] [--all]` | session tree: forks, handoffs, sessions started by others, subagents |
+| `qb stats --by project\|month\|day\|model` | aggregated statistics |
+| `qb summarize <id>` | session summary made by Claude |
+| `qb summarize --all [--apply-title]` | summarise all new or changed sessions |
+| `qb summarize --stale` / `--force` / `--dry-run --transcript` | only the outdated ones / from scratch / preview |
+| `qb ls --status in\ corso` | filter by summary status |
+| `qb todo [-p project] [--abandoned]` | pending tasks with next steps |
+| `qb done <id> 1 q2` / `qb done <id>` | tick off steps and questions / close the session |
+| `qb undo <id> [1 q2]` | untick / remove the manual status |
+| `qb status <id> bloccata\|auto` | set the status by hand (`auto` = from the summary) |
+| `qb note <id> "text"` | personal note on the session |
+| `qb costs` | costs by project and month, context, tips to spend less |
+| `qb init [dir] -t python -d "goal" [--dry-run] [--start]` | initialise a project from a template |
+| `qb init --list` | list the project templates |
+| `qb projects [--all]` | projects with open sessions, pending tasks, costs (`--all`: also those with memory only) |
+| `qb project <name>` | sessions per folder/worktree, conflicts, shared CLAUDE.md and memory |
+| `qb handoff <id> [--show\|--dry-run\|--bg] [-m "instructions"] [--close-parent]` | continue in a new session with the previous one's context |
+| `qb retention` / `qb retention set 3650` | Claude Code retention days and upcoming expiries |
+| `qb archive add <id>…\|--all` / `ls` / `sync` | safety copies outside ~/.claude |
+| `qb archive restore <id>` / `rm <id>` | put back into Claude Code / remove from the archive |
+| `qb archive auto on\|off` | automatically archive every session |
+| `qb rm <id> [-v]` | move the session to the trash (with warnings and confirmation) |
+| `qb rm --empty` / `--older-than 60 [-p project]` | bulk cleanup (skips those with warnings) |
+| `qb trash ls` / `restore <id>` / `purge [<id>] [--older-than N]` | trash management |
+| `qb share [status\|on\|off\|sync] [project]` | share session cards (no transcripts) in the project's `.quirebook/` |
+| `qb private <id>… [--undo]` | never share these sessions |
+| `qb continue <id> [project]` | continue here a session from another machine (from its card) |
+| `qb team [project]` / `qb team --templates DIR…` | who works on the project / shared template folders |
+| `qb machine [name]` | this machine's name and id |
+| `qb serve --remote --allow-host NAME` | web UI reachable from other machines, with an access key |
+| `qb remote key [--new]` / `allow-host NAME` / `deny-host NAME` | access key and allowed host names |
+| `qb remote add NAME URL KEY` / `rm NAME` / `status` | other machines running Quirebook |
+| `qb reorg` | suggestions to tidy up: empty, duplicate, stalled, misplaced, orphan, unsummarized |
+| `qb assign <id> <project folder>` / `qb assign <id> -` | put a session in another project (only in Quirebook) / undo |
+
+`<id>` can be an id prefix (`82a7`) or the exact title.
+
+## Web UI
+
+`qb serve` opens an interface at http://127.0.0.1:8765 with:
+
+- **Today**: open sessions, what to resume (with the next step), this week's costs and
+  what to fix (missing summaries, expiries, archive-only sessions, trash);
+- **Sessions**: list with filters (project, status, tag) and a detail view with the main actions at
+  the top (**▶ Resume**, **↪ Continue in new session**), the summary with tickable steps and a
+  note, the conversation in markdown with tools grouped, and the rarer actions in the *More* menu;
+- **Tree**: families of related sessions (also in each session detail, under *Family*);
+- **Pending**, **Projects** (with *Sharing*: other machines, people, “Continue here”),
+  **Costs**, **Tidy up**, **Machines** (this one, remote access, other servers, team
+  templates), **Archive** (with retention), **Trash**.
+
+Every view has its own address (e.g. `#/session/<id>`), so it can be reloaded and bookmarked.
+The page refreshes itself every 30 seconds.
+
+Keyboard: **Ctrl+K** goes to anything (sessions, also by their prompts; projects; pages;
+actions), `/` searches sessions, `n` new session, `g` then a letter changes page
+(`g h` Today, `g s` Sessions, `g t` Tree, `g p` Pending, `g o` Projects, `g c` Costs,
+`g r` Tidy up, `g m` Machines, `g u` Usage, `g a` Archive, `g x` Trash), `?` shows the list.
+
+*More → Open here with Remote Control* resumes the session in the browser and also makes it
+reachable from claude.ai/code and the Claude app (`claude --resume <id> --remote-control`).
+
+### Claude in the browser
+
+**▶ Open here** resumes the session inside the page: Quirebook starts `claude --resume <id>` in a
+pseudo-terminal and displays it with xterm.js (bundled in `quirebook/static/vendor/`, MIT licence).
+It is the real Claude Code, with slash commands, permissions, `/rewind`. The same applies to
+**Open here** in the "New session" window and to **↪ Continue in new session**.
+
+- If you close the page Claude stays active: from the session detail, **▶ Back to terminal**
+  reconnects you and replays the last ~512 KB of output. **Close session** closes it like closing
+  a terminal window (the conversation stays saved).
+- Stopping `qb serve` also closes its terminals.
+- A session already open in another terminal is not reopened here (it would be written to in two
+  places): close it there, or open a copy with *More → Open a copy here (fork)*.
+- Browser shortcuts (Ctrl+W, Ctrl+T, Ctrl+N…) remain the browser's.
+- Security: the browser cannot request arbitrary commands, only `claude` on Quirebook sessions.
+  The WebSocket only accepts the Quirebook page (Origin check) with a token generated at
+  each start; all requests that change anything require the `X-Quirebook` header, which
+  another site cannot send.
+
+### External terminal
+
+**In the terminal** opens Claude Code in a new terminal tab
+(Windows Terminal on WSL, or GNOME Terminal, Konsole, macOS Terminal). The command goes through
+a launch script with quoted arguments, so prompts containing quotes or `;` cannot
+alter it. If there is no graphical terminal, the buttons copy the command to the clipboard.
+
+## How it works
+
+- Claude Code saves each session in `~/.claude/projects/<encoded-folder>/<session-id>.jsonl`,
+  one JSON record per line (messages, titles, costs, snapshots…).
+- `qb` reads them in streaming mode, discards huge records without parsing them (`api-request-blob`, …)
+  and saves a summary in SQLite (`~/.cache/quirebook/index.db`). It only rereads
+  changed files, so after the first scan it is instant.
+- **Title and tag** are changed by *appending* a line at the end of the file
+  (`{"type":"custom-title",...}` / `{"type":"tag",...}`), as Claude does with `/rename`.
+  The file is never rewritten. If the session is open at that moment, Claude may
+  overwrite the title it holds in memory: in that case use `/rename` inside the session.
+- **New sessions**: `claude --session-id <uuid> -n <title> "<prompt>"` in the chosen
+  folder, so we know the id in advance.
+- Templates in `~/.config/quirebook/templates.json`; `{date}` and `{time}` in the name
+  and in the prompt are replaced.
+
+## Automatic summaries
+
+`qb summarize` passes the transcript to `claude -p` (it uses your Claude Code account,
+no API key) and gets back a validated JSON with: suggested title, goal,
+summary, status (completata / in corso / bloccata / abbandonata / esplorativa), outcome,
+next steps, open questions, topics.
+
+- The call uses `--no-session-persistence --safe-mode --tools ""`: it creates no sessions and
+  cannot execute anything.
+- The transcript includes the prompts, the (shortened) replies and the tools in compact form.
+  Huge sessions are reduced to ~150k characters: beginning and end in full, from the
+  middle only the user's messages.
+- **Incremental**: if the session has moved on, Claude receives the previous summary
+  plus only the new events. In `qb ls` a `*` next to the status indicates an outdated summary.
+- Default model `haiku` (about $0.002 for a small session); change it with
+  `--model sonnet` or `QUIREBOOK_SUMMARY_MODEL`. Language: `QUIREBOOK_SUMMARY_LANG` (default English).
+- Summaries live in the `summaries` table of the index: session files are not touched.
+
+## Pending tasks
+
+`qb todo` (and the **Pending** view of the web UI) shows the sessions whose summary
+says *in corso* or *bloccata* (blocked ones first), with next steps to tick off,
+open questions and a personal note. Sessions without an up-to-date summary do not
+appear: the UI has a button to summarise them all.
+
+- The status you set holds until you resume the session: if you work on it again afterwards,
+  the summary takes over again (update it with `qb summarize --stale`).
+- Ticked steps are tied to their text: if the summary is regenerated and a step
+  changes wording, it reappears as unticked.
+- This data is in `~/.local/share/quirebook/state.db` (not in the cache).
+
+## Costs and context
+
+`qb costs` (and the **Costs** tab of the web UI) uses the costs that Claude Code records for each
+session and reasons in tokens, which are measured:
+
+- **cost per project and per month** (attributed to the day of the session's last activity);
+- **fixed tokens per request**: CLAUDE.md and the memory index (MEMORY.md) go into every
+  request of the project;
+- **share of input read from the cache**, per session and in total;
+- **tips**: huge sessions still in progress (better a handoff than resuming them: after a
+  pause the cache has expired and the whole context must be rewritten), CLAUDE.md files that are too heavy,
+  expensive sessions started in the home folder (with no CLAUDE.md or project memory), poorly
+  used cache. Each tip has its own button (e.g. **↪ Continue in new session**).
+
+Token estimates from text (~3.5 characters per token) are indicative.
+
+## Usage (plan limits and statistics)
+
+The **Usage** page (and the `7% · 29%` indicator at the top) shows what Claude Code's
+`/usage`, `/stats` and `/status` show, read from its local files without changing them:
+
+- **plan limits**: current 5-hour session and week, with their reset time, as last fetched by
+  Claude Code (cached in `~/.claude.json`): open `/usage` in a session for the value right now;
+- **activity**: a calendar of the last year, favourite model, total tokens, sessions, longest
+  session, active days, streaks, most active day (from `~/.claude/stats-cache.json`, which
+  Claude Code updates up to the previous day);
+- **Claude Code**: version, default model and the user settings, read only. Values that may
+  hold secrets (env, keys, tokens, helpers) are hidden; the email and the account are never shown.
+
+These are Claude Code's internal caches: if their format changes, the affected part stays empty.
+
+## Initialising a project
+
+`qb init` (or **+ New project** in the Projects tab) prepares a folder, new or
+existing, for working with Claude:
+
+- a short `CLAUDE.md` (it goes into every request, so it costs) with name, goal and working rules;
+- `.claude/settings.json` with permissions suited to the project type (e.g. `uv run`, `npm run`);
+- `.gitignore` (only the missing lines), git repository with no commits;
+- `.quirebook/project.json` with a **stable identifier** for the project: it travels with git, so the
+  same project can be recognised across machines and, in the future, in the team;
+- if you want, a first session already pointed in the right direction ("read CLAUDE.md and propose a plan").
+
+It never overwrites an existing file; the preview shows what will be created, completed or skipped.
+Included templates: `base`, `python`, `web`. Yours go in
+`~/.config/quirebook/project-templates/<name>/` (`template.json` + `files/` folder,
+placeholders `{{name}}`, `{{description}}`, `{{date}}`, `{{project_id}}`); with the same name
+they replace the included ones. For safety, projects are only created inside the home folder (or under `/mnt/`).
+
+## Projects
+
+Multiple sessions on the same project do not share the conversation: they share the files,
+the `CLAUDE.md` files and the automatic memory (`~/.claude/projects/<folder>/memory/`).
+`qb project` (and the **Projects** view of the web UI) shows exactly this:
+
+- **grouping**: a project is the root of the main git repository, so sessions
+  started in worktrees (including `claude -w`) and in subfolders end up together;
+  outside git it is the launch folder;
+- **shared context**: CLAUDE.md (project, `.claude/`, local and global) and memory files,
+  openable from the UI (the server only reads these files, no arbitrary paths);
+- **conflicts**: files modified by multiple sessions: *high* if at least two are open now,
+  *medium* if active in the last 24 hours. It only sees changes made with Edit/Write,
+  not those made via Bash (`sed`, scripts…): it is an aid, not a guarantee;
+- **memory-only projects**: memory survives the automatic cleanup of
+  transcripts; `--all` also shows those projects (the path is reconstructed from the encoded
+  name by looking for it on disk).
+
+## Context handoff
+
+`qb handoff <id>` (or **↪ Continue in new session** in the web UI) creates a new
+session in the same folder whose first message contains: goal, what was
+done, outcome, **only the steps not yet ticked off**, open questions, your note, the modified
+files and the path of the original transcript (the new session can grep
+through it if it needs a detail).
+
+- If the summary is missing or outdated it is generated/updated first (`--no-refresh` to avoid this).
+- `--show` shows the message without creating anything; in the web UI it is editable before launch.
+- The parent → child link is saved in `state.db` and shown in `qb show` and in the web UI
+  detail. `--close-parent` marks the starting session as completed.
+
+Difference from the fork (`claude --resume <id> --fork-session`): the fork copies the entire
+conversation (same full context, same cache costs); the handoff starts clean with
+a context of a few thousand characters.
+
+## Session tree
+
+`qb tree` (and the **Tree** page) shows how sessions descend from one another:
+
+- **fork**: `claude --resume <id> --fork-session` (from Claude Code's `derived-from` record);
+- **handoff**: “Continue in a new session” / `qb handoff` (link saved by Quirebook);
+- **started by it**: a session launched from inside another one (e.g. `claude -p`);
+- **subagents**: counted on the session that used them (`<project>/<id>/subagents/`).
+
+Each session has a single parent (fork wins over handoff, handoff over subprocess);
+any cycle in the data is broken.
+
+## Several machines and sharing
+
+Sharing is about **knowledge, never transcripts** (they contain secrets and personal paths).
+For an initialised project (`qb init`, which gives it a stable id in `.quirebook/project.json`):
+
+```bash
+qb share on            # in the project folder
+git add .quirebook && git commit -m "qb: session cards" && git push
+```
+
+Quirebook then keeps, for each session of this machine, a card in `.quirebook/sessions/<id>.json`:
+title, author (git `user.name`, never the e-mail), machine, branch, status, goal, summary,
+outcome, open steps and questions, topics, files touched (relative to the project), cost
+and tokens. Never prompts, answers, personal notes or paths outside the project.
+`.quirebook/machines/<id>.json` records where the project lives on each machine.
+
+On another machine, after `git pull`, the project page shows **From other machines**:
+**↪ Continue here** (or `qb continue <id>`) opens a new session whose first message is
+that card (goal, outcome, open steps, files). **Who works on it** sums sessions, open
+steps and cost per person. `qb private <id>` (or *More → Keep private*) keeps a session
+out: its card is removed. Quirebook writes the files; committing and pushing them stays with you.
+
+## Remote access
+
+By default `qb serve` only answers this computer. To reach it from elsewhere:
+
+```bash
+qb serve --remote --allow-host myserver.tailnet.ts.net      # prints the sign-in link
+```
+
+- Every request not coming from this machine's own browser needs the **access key**
+  (`qb remote key`; `--new` replaces it): in the browser via the sign-in page (HttpOnly,
+  SameSite=Strict cookie), between servers as `Authorization: Bearer`.
+- Only the listed host names are accepted (protection against DNS rebinding); behind a
+  reverse proxy (`tailscale serve`, nginx) the public name must be listed, and the proxy's
+  requests still need the key.
+- The key and the host list can only be changed from the machine's own browser or CLI.
+- The key gives full control of Claude Code on that machine, browser terminal included:
+  use it only on a private network (Tailscale, WireGuard, `ssh -L 8765:127.0.0.1:8765 server`),
+  with HTTPS when the network is not already encrypted.
+
+`qb remote add office https://office.tailnet.ts.net:8765 <its key>` (or **Machines → Add a
+machine**) shows, on the Machines page and with `qb remote status`, the open sessions and
+pending tasks of the other machines, with links to open them there.
+
+## Team
+
+The design is single-user first, team-ready:
+
+- shared session cards carry the author: the project page and `qb team` show who works on
+  what, open steps and cost per person;
+- `qb team --templates /path/to/team-templates` (or **Machines → Team templates**) adds
+  folders of shared project templates (e.g. a git repository everyone clones) to
+  **+ New project**; with the same name, yours win over the team's, the team's over the built-in ones;
+- private sessions are never shared.
+
+## Tidy up
+
+`qb reorg` (and **Tidy up**) suggests, without applying anything by itself: empty sessions
+and duplicates (→ trash, with its warnings), sessions “in progress” untouched for a month
+(→ close or hand off), sessions started in the home folder that edited a project's files
+(→ `qb assign`, which only changes how Quirebook groups them: files are untouched and resuming
+still happens in the original folder), sessions whose folder was deleted (→ archive) and
+long sessions without a summary (→ summarize).
+
+## Archive
+
+Claude Code deletes transcripts older than `cleanupPeriodDays` (see below);
+the value is global and age is measured from the file's modification date. The qb archive
+**copies** sessions to `~/.local/share/quirebook/archive/` (conversation,
+folder with tools and subagents, backups for `/rewind`):
+
+- the original stays where it is; if it moves on, `qb archive sync` (or the automatic archive)
+  updates the copy; open sessions are updated once the session is closed;
+- if the original disappears, Quirebook shows the session from the copy (🗄 *archive only*):
+  it can be read, searched, summarised and used for a handoff; rename, tag, resume and
+  trash are blocked until you restore it with `qb archive restore`, which also renews
+  the file's date;
+- `qb archive auto on`: on every use of Quirebook (CLI or web) it archives new sessions with at least
+  one prompt and updates changed copies. It takes up roughly the same space as the sessions;
+- moving an archived session to the trash also sends its copy to the trash (and it comes back
+  on restore); removing the last remaining copy from the archive asks you to type `delete`.
+
+## Deleting sessions
+
+`qb rm` (or **Delete session…** in the web UI detail) does not delete: it moves
+everything belonging to the session to the trash `~/.local/share/quirebook/trash/<id>/`:
+
+- `projects/<project>/<id>.jsonl` and the `<id>/` folder (tool output, subagents)
+- `file-history/<id>/` (backups of modified files, used by `/rewind`)
+- `session-env/<id>/`
+
+and takes its summary, notes and ticks along with it. `qb trash restore` puts everything back in place.
+`~/.claude/history.jsonl` (prompt history, shared) is not touched.
+
+Safeguards:
+- **blocked** if the session is open: Quirebook reads Claude Code's process registry
+  (`~/.claude/sessions/<pid>.json`) and checks that the process is alive;
+- **warnings to confirm** if it is among the pending tasks, was used in the last 24 hours,
+  cost more than $5, has a title you chose or a note, or has backups of modified files;
+- without an interactive terminal `-y` is required; in bulk cleanup, sessions with warnings
+  are skipped (unless `--include-warned`);
+- permanent deletion (`purge`, **Empty trash**) asks you to type `delete`.
+
+`qb retention` (and the **Retention** panel in the Archive tab of the web UI) shows
+and changes `cleanupPeriodDays` in the user settings: it writes only that key, first saves
+a copy in `settings.json.bak-quirebook` and refuses to touch a file that is not valid JSON.
+Each session shows its expiry date; in the list ⏳ appears for those expiring
+within 7 days. Organisation-managed settings, if present, are not visible to Quirebook.
+
+> **Warning**: Claude Code on its own deletes transcripts older than
+> `cleanupPeriodDays` days (**default 30**). To keep your history, add for example `"cleanupPeriodDays": 3650`
+> to `~/.claude/settings.json`.
+> The qb trash is outside `~/.claude`, so that cleanup does not touch it.
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+Tests run on synthetic data in temporary folders and put a fake `claude` at the head of the `PATH`:
+the real Claude Code cannot start and `~/.claude` is never touched.
+
+## Structure
+
+```
+quirebook/parser.py    reading the .jsonl files → SessionSummary, timeline
+quirebook/index.py     SQLite cache + search
+quirebook/actions.py   rename, tag, new session, resume, templates
+quirebook/summarizer.py summaries with claude -p (transcript, schema, incremental)
+quirebook/tasks.py     pending tasks, manual status, ticked steps, notes
+quirebook/projects.py  projects: git root/worktree, shared context, conflicts
+quirebook/costs.py     costs, context weight, tips
+quirebook/claude_status.py  plan limits, activity and settings from Claude Code's local caches
+quirebook/projinit.py  project initialisation from templates (quirebook/templates/projects/)
+quirebook/handoff.py   context handoff to a new session
+quirebook/tree.py      session tree: forks, handoffs, subprocesses, subagents
+quirebook/knowledge.py sharing in .quirebook/: session cards, machines, team
+quirebook/remote.py    remote access (key, hosts) and other machines
+quirebook/reorg.py     tidy-up suggestions
+quirebook/cli_ext.py   commands for tree, sharing, machines, remote, team, reorg
+quirebook/retention.py retention: cleanupPeriodDays and expiries
+quirebook/archive.py   archive: copies, synchronisation, restore, automatic mode
+quirebook/trash.py     trash: checks, moving, restore, permanent deletion
+quirebook/cli.py       terminal commands
+quirebook/web.py       FastAPI API (localhost only, unless --remote)
+quirebook/terminal.py  opening Claude Code in a new terminal
+quirebook/webterm.py   terminals in the browser: PTY, WebSocket, reconnection
+quirebook/static/      web UI (HTML + JS, no build)
+```
+
+`QUIREBOOK_CLAUDE_DIR` changes the Claude folder read by Quirebook (useful for tests on a copy).
+Do not use `CLAUDE_CONFIG_DIR` for tests: it also moves the Claude login and summaries fail.

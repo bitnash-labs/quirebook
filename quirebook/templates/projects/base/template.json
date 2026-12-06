@@ -1,0 +1,5 @@
+{
+  "description": "Generic project: essential CLAUDE.md, read-only git permissions",
+  "first_prompt": "This is a new project: {{name}}.\nGoal: {{description}}\n\nRead CLAUDE.md and look at what's in the folder. Then propose a plan in a few steps, without writing any code yet. Once we've decided on the structure and commands, fill in the corresponding sections of CLAUDE.md (keeping it short: it is read on every request).",
+  "gitignore": [".env", ".env.*", ".claude/settings.local.json"]
+}

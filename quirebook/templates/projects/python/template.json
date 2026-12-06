@@ -1,0 +1,5 @@
+{
+  "description": "Python with uv and pytest: uv commands and tests allowed",
+  "first_prompt": "This is a new Python project: {{name}}.\nGoal: {{description}}\n\nRead CLAUDE.md. Propose a plan in a few steps and the package structure, without writing any code yet. Once I approve it: create pyproject.toml with uv, a first test with pytest, and fill in the Structure and Commands sections of CLAUDE.md (keep it brief).",
+  "gitignore": [".venv/", "__pycache__/", "*.pyc", ".pytest_cache/", ".env", ".claude/settings.local.json"]
+}

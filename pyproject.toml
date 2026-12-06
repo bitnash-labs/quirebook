@@ -1,0 +1,32 @@
+[project]
+name = "quirebook"
+version = "0.1.0"
+description = "Quirebook: sessions, pending work, handoffs and costs for Claude Code"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "websockets>=17.4",
+]
+
+[project.scripts]
+qb = "quirebook.cli:main"
+quirebook = "quirebook.cli:main"
+cbs = "quirebook.cli:main"          # old name, kept as an alias
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["quirebook"]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]

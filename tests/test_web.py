@@ -1,0 +1,79 @@
+"""Web API: main functions and protections (host, X-Quirebook header, files, WebSocket)."""
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import SID_A
+
+H = {"X-Quirebook": "1"}
+
+
+@pytest.fixture
+def client(env):
+    from quirebook.web import create_app
+    with TestClient(create_app(), base_url="http://127.0.0.1:8765") as c:
+        yield c
+
+
+def test_sessions_list_and_detail(client):
+    ss = client.get("/api/sessions").json()
+    assert {s["session_id"] for s in ss} >= {SID_A}
+    d = client.get(f"/api/sessions/{SID_A[:6]}").json()
+    assert d["n_prompts"] == 2 and "resume_command" in d and d["where"] is None
+
+
+def test_foreign_host_is_rejected(env):
+    from quirebook.web import create_app
+    with TestClient(create_app(), base_url="http://evil.example") as c:
+        assert c.get("/api/sessions").status_code == 403
+
+
+def test_changes_require_x_quire_header(client):
+    assert client.post(f"/api/sessions/{SID_A}/title", json={"title": "x"}).status_code == 403
+    assert client.post(f"/api/sessions/{SID_A}/title", json={"title": "x"}, headers=H).status_code == 200
+
+
+def test_project_file_endpoint_only_serves_context_files(env, client):
+    (env.proj_a / "CLAUDE.md").write_text("# instructions")
+    root = str(env.proj_a)
+    ok = client.get("/api/project/file", params={"root": root, "path": str(env.proj_a / "CLAUDE.md")})
+    assert ok.status_code == 200 and ok.json()["content"] == "# instructions"
+    for bad in ("/etc/passwd", str(env.proj_a / ".." / ".." / "etc" / "passwd")):
+        assert client.get("/api/project/file", params={"root": root, "path": bad}).status_code == 403
+
+
+def test_resume_in_browser_blocked_on_copied_data(client, env):
+    r = client.post("/api/terminals", json={"session_id": SID_A}, headers=H)
+    assert r.status_code == 409 and "QUIREBOOK_CLAUDE_DIR" in r.json()["detail"]
+    assert env.claude_calls() == []                     # no claude launched
+
+
+def test_websocket_rejects_foreign_origin_and_bad_token(client):
+    from starlette.websockets import WebSocketDisconnect
+    token = client.get("/api/token").json()["token"]
+    for origin, tok in (("http://evil.example", token), ("http://127.0.0.1:8765", "wrong")):
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(f"/ws/term/missing?token={tok}", headers={"origin": origin}) as ws:
+                ws.receive_json()
+
+
+def test_new_session_command_mode_records_handoff_link(client, env):
+    r = client.post("/api/new", headers=H, json={"cwd": str(env.proj_a), "name": "follow-up",
+                                                 "prompt": "continue", "mode": "command",
+                                                 "parent_id": SID_A})
+    assert r.status_code == 200 and "--session-id" in r.json()["command"]
+    links = client.get(f"/api/sessions/{SID_A}").json()["links"]["children"]
+    assert links and links[0]["id"] == r.json()["session_id"]
+
+
+def test_summary_endpoint_with_fake_claude(client):
+    r = client.post(f"/api/sessions/{SID_A}/summary", json={"model": "haiku"}, headers=H)
+    assert r.status_code == 200 and r.json()["ai_summary"]["goal"] == "Fake goal"
+    tasks = client.get("/api/tasks").json()
+    assert any(t["session_id"] == SID_A for t in tasks["pending"])
+
+
+def test_webterm_buffer_trim_starts_at_line():
+    from quirebook import webterm
+    buf = "\x1b[2K" + "a" * (webterm.MAX_BUFFER - 10) + "\nwhole line\n" + "b" * 100
+    out = webterm._trim(buf)
+    assert len(out) <= webterm.MAX_BUFFER and out.startswith("whole line")

@@ -1,0 +1,980 @@
+"""Local web UI: JSON API + a static page (quirebook/static/index.html)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import asyncio
+import subprocess
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import actions, archive, live as live_mod, remote, retention, tasks, terminal, trash, webterm
+from .index import Index, search
+from .parser import timeline
+
+STATIC = Path(__file__).parent / "static"
+ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+
+class TitleIn(BaseModel):
+    title: str
+
+
+class TagIn(BaseModel):
+    tag: str = ""
+
+
+class NewIn(BaseModel):
+    cwd: str
+    name: str | None = None
+    prompt: str | None = None
+    model: str | None = None
+    append_system_prompt: str | None = None
+    template: str | None = None
+    mode: str = "command"          # command | bg | terminal | web
+    cols: int = 120
+    rows: int = 32
+    parent_id: str | None = None   # handoff: the session it restarts from
+    close_parent: bool = False
+    parent_remote: str | None = None   # handoff from a shared card (session on another machine)
+
+
+class SummaryIn(BaseModel):
+    model: str | None = None
+    force: bool = False
+
+
+class ItemIn(BaseModel):
+    done: bool = True
+
+
+class StatusIn(BaseModel):
+    status: str | None = None       # None = the summary decides
+
+
+class NoteIn(BaseModel):
+    note: str = ""
+
+
+class InitIn(BaseModel):
+    target: str
+    name: str | None = None
+    template: str = "base"
+    description: str = ""
+    git: bool = True
+    dry_run: bool = True
+
+
+class TermIn(BaseModel):
+    session_id: str
+    fork: bool = False
+    remote: bool = False           # Remote Control: also reachable from claude.ai/code
+    cols: int = 120
+    rows: int = 32
+
+
+class OpenSizeIn(BaseModel):
+    cols: int = 120
+    rows: int = 32
+
+
+class OpenIn(BaseModel):
+    fork: bool = False
+    remote: bool = False
+
+
+class RetentionIn(BaseModel):
+    days: int
+
+
+class AutoIn(BaseModel):
+    enabled: bool
+    min_prompts: int = 1
+
+
+class DeleteIn(BaseModel):
+    confirm_warnings: bool = False
+
+
+class PrivateIn(BaseModel):
+    private: bool = True
+
+
+class AssignIn(BaseModel):
+    root: str | None = None        # None: back to the folder it was started in
+
+
+class ShareIn(BaseModel):
+    root: str
+    on: bool = True
+
+
+class RootIn(BaseModel):
+    root: str
+
+
+class RemoteIn(BaseModel):
+    name: str
+    url: str
+    key: str
+
+
+class HostIn(BaseModel):
+    host: str
+
+
+class DirsIn(BaseModel):
+    dirs: list[str] = []
+
+
+class TemplateIn(BaseModel):
+    key: str
+    cwd: str | None = None
+    name: str | None = None
+    prompt: str | None = None
+    model: str | None = None
+    append_system_prompt: str | None = None
+
+
+LOGIN_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Quirebook · sign in</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:15px system-ui,sans-serif;background:#f6f5f1;display:grid;place-items:center;height:100vh;margin:0}
+form{background:#fff;padding:28px;border-radius:12px;box-shadow:0 2px 12px #0002;width:340px}
+input{width:100%;box-sizing:border-box;padding:9px;margin:12px 0;font:inherit;border:1px solid #ccc;border-radius:8px}
+button{padding:9px 16px;font:inherit;border:0;border-radius:8px;background:#c96442;color:#fff;cursor:pointer}
+.err{color:#b3261e}</style></head><body><form method="post" action="/login">
+<b>Quirebook</b><div>Access key of this machine (<code>qb remote key</code>)</div>
+<input type="password" name="key" autofocus autocomplete="current-password">{error}
+<button>Sign in</button></form></body></html>"""
+
+
+def create_app(remote_mode: bool = False) -> FastAPI:
+    terms = webterm.TermManager()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        terms.loop = asyncio.get_running_loop()     # PTYs are read on this loop
+        yield
+        terms.shutdown()                            # stopping the server closes the terminals
+
+    app = FastAPI(title="Quirebook", lifespan=lifespan)
+    idx = Index()
+    state = tasks.State()
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    def _host_ok(host_header: str | None) -> bool:
+        return remote.host_ok(host_header, remote_mode)
+
+    def _authorized(headers, cookies, client_host: str | None) -> bool:
+        if remote.is_local(headers.get("host"), client_host):
+            return True                 # this machine's own browser, as before
+        return remote_mode and remote.key_ok(remote.request_key(headers, cookies))
+
+    def _login_cookie(resp, key: str, secure: bool):
+        resp.set_cookie(remote.COOKIE, key, httponly=True, samesite="strict", secure=secure,
+                        max_age=90 * 86400)
+        return resp
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        # Blocks DNS rebinding: only accepts requests addressed to localhost
+        # (or, with --remote, to the host names allowed in remote.json).
+        if not _host_ok(request.headers.get("host")):
+            return JSONResponse({"detail": "host not allowed"}, status_code=403)
+        client = request.client.host if request.client else None
+        if request.url.path != "/login" and not _authorized(request.headers, request.cookies, client):
+            if request.method == "GET" and not request.url.path.startswith(("/api/", "/static/")):
+                return RedirectResponse("/login", status_code=303)
+            return JSONResponse({"detail": "access key required"}, status_code=401)
+        if request.url.path == "/login":
+            return await call_next(request)
+        # Requests that change something must carry the X-Quirebook header: another site
+        # open in the browser cannot add it without a CORS preflight, which fails here.
+        if request.method not in ("GET", "HEAD", "OPTIONS") and "1" not in (request.headers.get("x-quirebook"), request.headers.get("x-cbs")):
+            return JSONResponse({"detail": "request not allowed"}, status_code=403)
+        return await call_next(request)
+
+    def get(ref: str):
+        try:
+            return idx.find(ref)
+        except LookupError:
+            idx.refresh()            # server just started or session just created
+        try:
+            return idx.find(ref)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+
+    @app.get("/")
+    def home():
+        return FileResponse(STATIC / "index.html")
+
+    @app.get("/login")
+    def login_page(request: Request, key: str = ""):
+        if not remote_mode:
+            return RedirectResponse("/", status_code=303)
+        if key:                                         # link printed by `qb serve --remote`
+            if remote.key_ok(key):
+                return _login_cookie(RedirectResponse("/", status_code=303), key,
+                                     request.url.scheme == "https")
+            return HTMLResponse(LOGIN_PAGE.replace("{error}", '<p class="err">Wrong key.</p>'), 401)
+        return HTMLResponse(LOGIN_PAGE.replace("{error}", ""))
+
+    @app.post("/login")
+    async def login(request: Request):
+        if not remote_mode:
+            return RedirectResponse("/", status_code=303)
+        form = (await request.body()).decode()
+        from urllib.parse import parse_qs
+        key = (parse_qs(form).get("key") or [""])[0]
+        if not remote.key_ok(key):
+            return HTMLResponse(LOGIN_PAGE.replace("{error}", '<p class="err">Wrong key.</p>'), 401)
+        return _login_cookie(RedirectResponse("/", status_code=303), key, request.url.scheme == "https")
+
+    @app.get("/api/sessions")
+    def list_sessions(q: str = "", all: bool = False):
+        idx.refresh()
+        archive.auto_run(idx.all(), trash.live_session_ids())
+        _share_sync()
+        ss = idx.all()
+        if not all:
+            ss = [s for s in ss if s.n_prompts > 0]
+        if q:
+            ss = search(ss, q)
+        where = live_mod.live_sessions()
+        live = set(where)
+        keep = retention.info()["days"]
+        out = []
+        for s in ss:
+            d = s.to_dict()
+            d.pop("prompts")
+            d["live"] = actions.is_probably_live(s, live)
+            if d["live"] and s.cost_estimate > s.cost_usd:   # the recorded cost is stuck at the last close
+                d["cost_usd"], d["cost_estimated"] = s.cost_estimate, True
+            d["where"] = where.get(s.session_id)
+            wt = terms.for_session(s.session_id)
+            d["web_tid"] = wt.tid if wt else None
+            d["expires_at"] = retention.expiry(s.path, keep)
+            d["days_left"] = retention.days_left(d["expires_at"])
+            out.append(d)
+        return out
+
+    @app.get("/api/sessions/{ref}")
+    def session(ref: str):
+        s = get(ref)
+        d = s.to_dict()
+        d["live"] = actions.is_probably_live(s)
+        d["resume_command"] = actions.resume_command(s)
+        d["fork_command"] = actions.resume_command(s, fork=True)
+        d["remote_command"] = actions.resume_command(s, remote=True)
+        d["private"] = s.session_id in state.private_ids()
+        d["assigned_root"] = state.assigned().get(s.session_id)
+        d["expires_at"] = retention.expiry(s.path, retention.info()["days"])
+        from . import costs
+        d["cache_ratio"] = costs.cache_ratio(s)
+        d["days_left"] = retention.days_left(d["expires_at"])
+        d["task"] = tasks.task_view(s, state)
+        wt = terms.for_session(s.session_id)
+        d["web_tid"] = wt.tid if wt else None
+        d["where"] = live_mod.live_sessions().get(s.session_id)
+        links = state.links_of(s.session_id)
+        titles = {x.session_id: x.title for x in idx.all()}
+        for group in links.values():
+            for l in group:
+                l["title"] = titles.get(l["id"])        # None: not created or deleted
+        d["links"] = links
+        return d
+
+    @app.get("/api/sessions/{ref}/handoff")
+    def handoff_draft(ref: str):
+        from . import handoff
+        s = get(ref)
+        try:
+            ns = handoff.prepare(s, state)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        return {"parent_id": s.session_id, "parent_title": s.title, "cwd": ns.cwd,
+                "name": ns.name, "prompt": ns.prompt,
+                "stale": bool((s.ai_summary or {}).get("stale"))}
+
+    @app.get("/api/capabilities")
+    def capabilities():
+        return {"terminal": terminal.detect()}
+
+    @app.post("/api/sessions/{ref}/open")
+    def open_in_terminal(ref: str, body: OpenIn):
+        s = get(ref)
+        try:
+            actions.require_original(s)
+            actions.require_real_data()
+            argv = actions.resume_args(s, body.fork, body.remote)
+            argv[0] = actions.claude_bin()
+            kind = terminal.open_terminal(s.cwd or str(Path.home()), argv, title=s.title)
+        except (ValueError, RuntimeError, FileNotFoundError) as e:
+            raise HTTPException(400, str(e))
+        return {"terminal": kind}
+
+    # --- terminals in the browser ------------------------------------------------
+    @app.get("/api/token")
+    def term_token():
+        # Readable only from the Quirebook page: without CORS another site cannot see the response.
+        return {"token": terms.token}
+
+    @app.get("/api/terminals")
+    def term_list():
+        return [t.info() for t in terms.terms.values()]
+
+    @app.post("/api/terminals")
+    def term_open(body: TermIn):
+        s = get(body.session_id)
+        existing = terms.for_session(s.session_id)
+        if existing and not body.fork:
+            return existing.info()
+        try:
+            actions.require_original(s)
+            actions.require_real_data()
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(409, str(e))
+        if not body.fork and s.session_id in trash.live_session_ids():
+            raise HTTPException(409, "The session is already open in another terminal: close it there "
+                                     "or open a copy (fork).")
+        argv = actions.resume_args(s, body.fork, body.remote)
+        argv[0] = actions.claude_bin()
+        cwd = s.cwd if s.cwd and Path(s.cwd).is_dir() else str(Path.home())
+        t = terms.spawn(argv, cwd, s.title + (" (copy)" if body.fork else ""),
+                        None if body.fork else s.session_id, body.cols, body.rows)
+        return t.info()
+
+    @app.post("/api/sessions/{ref}/takeover")
+    def term_takeover(ref: str, body: OpenSizeIn):
+        """Move here: closes Claude in the terminal where it is open and reopens it in the browser."""
+        s = get(ref)
+        existing = terms.for_session(s.session_id)
+        if existing:
+            return existing.info()
+        try:
+            actions.require_real_data()
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+        info = live_mod.live_sessions().get(s.session_id)
+        if info:
+            if info["status"] == "busy":
+                raise HTTPException(409, f"Claude is working {info['label']}: wait for it to finish "
+                                         "(or stop it there), then try again.")
+            if not live_mod.hang_up(info["pid"]):
+                raise HTTPException(409, "Claude did not close in the terminal: close it manually and try again.")
+        return term_open(TermIn(session_id=s.session_id, cols=body.cols, rows=body.rows))
+
+    meters: dict[str, "object"] = {}
+
+    @app.get("/api/terminals/{tid}/stats")
+    def term_stats(tid: str):
+        """Live statistics of the session in the terminal: tokens, estimated cost, context."""
+        from . import meter
+        t = terms.terms.get(tid)
+        if not t:
+            raise HTTPException(404, "Terminal not found")
+        live = live_mod.live_sessions()
+        sid = next((k for k, w in live.items() if w["pid"] == t.proc.pid), None) or t.session_id
+        if not sid:
+            return {"session_id": None, "status": None}
+        path = meter.find_session_file(sid)
+        if not path:
+            return {"session_id": sid, "status": (live.get(sid) or {}).get("status")}
+        m = meters.get(str(path)) or meter.Meter(path)
+        meters[str(path)] = m.update()
+        if t.baseline is None:              # first read after opening: starting point
+            t.baseline = m.totals()
+        w = live.get(sid) or {}
+        return {"session_id": sid, "status": w.get("status"), "status_label": w.get("status_label"),
+                "status_since": w.get("status_since"), **meter.snapshot(m, t.baseline)}
+
+    @app.delete("/api/terminals/{tid}")
+    def term_close(tid: str):
+        t = terms.terms.get(tid)
+        if not t:
+            raise HTTPException(404, "Terminal not found")
+        if t.exit_code is None:
+            terms.close(t)
+        else:
+            terms.forget(tid)
+        return {"ok": True}
+
+    @app.websocket("/ws/term/{tid}")
+    async def term_ws(ws: WebSocket, tid: str, token: str = ""):
+        host = ws.headers.get("host")
+        origin = urlsplit(ws.headers.get("origin") or "")
+        schemes = ("http", "https") if remote_mode else ("http",)
+        client = ws.client.host if ws.client else None
+        if (not _host_ok(host) or origin.netloc != host or origin.scheme not in schemes
+                or not _authorized(ws.headers, ws.cookies, client)
+                or token != terms.token or tid not in terms.terms):
+            await ws.close(code=1008)
+            return
+        t = terms.terms[tid]
+        await ws.accept()
+        q: asyncio.Queue = asyncio.Queue()
+        await ws.send_json({"t": "o", "d": t.buffer})       # what has happened so far
+        if t.exit_code is not None:
+            await ws.send_json({"t": "x", "code": t.exit_code})
+        t.clients.add(q)
+
+        async def sender():
+            while True:
+                await ws.send_json(await q.get())
+        task = asyncio.create_task(sender())
+        first_size = True
+        try:
+            while True:
+                msg = await ws.receive_json()
+                if msg.get("t") == "i" and isinstance(msg.get("d"), str):
+                    terms.write(t, msg["d"])
+                elif msg.get("t") == "r":
+                    cols, rows = int(msg.get("cols", 0)), int(msg.get("rows", 0))
+                    if first_size:          # just (re)connected: make Claude redraw
+                        first_size = False
+                        await terms.redraw(t, cols, rows)
+                    else:
+                        terms.resize(t, cols, rows)
+        except (WebSocketDisconnect, RuntimeError, ValueError):
+            pass
+        finally:
+            task.cancel()
+            t.clients.discard(q)
+
+    @app.get("/api/sessions/{ref}/stamp")
+    def session_stamp(ref: str):
+        """Cheap check for changes: the page refetches the conversation only when it differs."""
+        try:
+            st = Path(get(ref).path).stat()
+        except FileNotFoundError:
+            return {"mtime": None, "size": None}
+        return {"mtime": st.st_mtime, "size": st.st_size}
+
+    @app.get("/api/sessions/{ref}/timeline")
+    def session_timeline(ref: str, tools: bool = True):
+        return timeline(Path(get(ref).path), include_tools=tools)
+
+    @app.post("/api/sessions/{ref}/title")
+    def rename(ref: str, body: TitleIn):
+        s = get(ref)
+        try:
+            actions.set_title(s, body.title)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return idx.reindex(s).to_dict()
+
+    @app.post("/api/sessions/{ref}/tag")
+    def tag(ref: str, body: TagIn):
+        s = get(ref)
+        try:
+            actions.set_tag(s, body.tag)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return idx.reindex(s).to_dict()
+
+    @app.post("/api/sessions/{ref}/summary")
+    def make_summary(ref: str, body: SummaryIn):
+        # 'def' and not 'async def': FastAPI runs it in a thread, the UI stays responsive.
+        from . import summarizer
+        s = get(ref)
+        prev = None if body.force else idx.get_summary(s.session_id)
+        try:
+            res = summarizer.summarize(s, prev, model=body.model or summarizer.DEFAULT_MODEL,
+                                       force=body.force)
+        except (ValueError, RuntimeError, OSError) as e:
+            raise HTTPException(400, str(e))
+        idx.save_summary(s.session_id, res)
+        return session(s.session_id)
+
+    # --- pending tasks -----------------------------------------------------------
+    @app.get("/api/tasks")
+    def task_list(abandoned: bool = False):
+        idx.refresh()
+        ss = idx.all()
+        statuses = tasks.OPEN_STATUSES + (("abandoned",) if abandoned else ())
+        views = tasks.pending(ss, state, statuses)
+        for v in views:
+            s = next(x for x in ss if x.session_id == v["session_id"])
+            v["resume_command"] = actions.resume_command(s)
+        return {"pending": views,
+                "needs_summary": [{"session_id": s.session_id, "title": s.title,
+                                   "stale": bool(s.ai_summary)}
+                                  for s in tasks.needs_summary(ss)]}
+
+    @app.post("/api/sessions/{ref}/items/{key}")
+    def set_item(ref: str, key: str, body: ItemIn):
+        s = get(ref)
+        it = next((i for i in tasks.items(s, set()) if i["key"] == key), None)
+        if not it:
+            raise HTTPException(404, "Step not found: has the summary changed?")
+        state.set_done(s.session_id, key, it["text"], body.done)
+        return tasks.task_view(s, state)
+
+    @app.post("/api/sessions/{ref}/status")
+    def set_status(ref: str, body: StatusIn):
+        s = get(ref)
+        try:
+            state.set_status(s.session_id, body.status or None)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return tasks.task_view(s, state)
+
+    @app.post("/api/sessions/{ref}/note")
+    def set_note(ref: str, body: NoteIn):
+        s = get(ref)
+        state.set_note(s.session_id, body.note)
+        return tasks.task_view(s, state)
+
+    # --- projects ----------------------------------------------------------------
+    def _project_data():
+        from . import projects
+        idx.refresh()
+        ss = idx.all()
+        live = trash.live_session_ids()
+        views = {s.session_id: tasks.task_view(s, state) for s in ss}
+        pending_ids = {k for k, v in views.items() if v["status"] in tasks.OPEN_STATUSES}
+        registered = [p["root"] for p in state.registered_projects()]
+        return projects, projects.group(ss, registered, state.assigned()), live, views, pending_ids
+
+    @app.get("/api/claude-status")
+    def claude_status():
+        from . import claude_status as cs
+        return cs.overview()
+
+    @app.get("/api/claude-status/plan")
+    def claude_status_plan():
+        from . import claude_status as cs
+        return cs.plan_usage()
+
+    @app.get("/api/costs")
+    def cost_overview():
+        from . import costs
+        _, groups, _, views, _ = _project_data()
+        ss = idx.all()
+        return {**costs.overview(ss, groups),
+                "advice": costs.advice(ss, groups, {k: v["status"] for k, v in views.items()})}
+
+    @app.get("/api/project-templates")
+    def project_templates():
+        from . import projinit
+        return projinit.list_templates()
+
+    @app.post("/api/projects/init")
+    def project_init(body: InitIn):
+        from . import projinit
+        try:
+            p = projinit.plan(body.target, body.template, body.name, body.description, body.git)
+            if not body.dry_run:
+                projinit.apply(p)
+                state.register_project(p.target, p.project_id, p.values["name"])
+        except (ValueError, LookupError, OSError, subprocess.CalledProcessError) as e:
+            raise HTTPException(400, str(e))
+        return {**p.to_dict(), "applied": not body.dry_run}
+
+    @app.get("/api/project-groups")
+    def project_groups(all: bool = False):
+        projects, groups, live, _, pending_ids = _project_data()
+        registered = {p["root"] for p in state.registered_projects()}
+        rows = [projects.summary_row(r, ss, live, pending_ids) for r, ss in groups.items()]
+        for r in rows:
+            r["registered"] = r["root"] in registered
+        if not all:     # only hide projects left with nothing but memory
+            rows = [r for r in rows if r["sessions"] or r["registered"]]
+        return sorted(rows, key=lambda r: r["last_ts"] or "", reverse=True)
+
+    @app.get("/api/project")
+    def project_detail(root: str):
+        projects, groups, live, views, _ = _project_data()
+        if root not in groups:
+            raise HTTPException(404, "Project not found")
+        return projects.detail(root, groups[root], live, views)
+
+    @app.get("/api/project/file")
+    def project_file(root: str, path: str):
+        # Only files that are part of that project's shared context.
+        projects, groups, *_ = _project_data()
+        if root not in groups:
+            raise HTTPException(404, "Project not found")
+        cwds = {s.cwd for s in groups[root] if s.cwd}
+        allowed = {c["path"] for c in projects.shared_context(root, cwds)}
+        if path not in allowed:
+            raise HTTPException(403, "File not allowed")
+        return {"path": path, "content": Path(path).read_text(errors="replace")[:200_000]}
+
+    # --- retention (cleanupPeriodDays) ---------------------------------------------
+    def _retention():
+        r = retention.info()
+        rows = []
+        for s in idx.all():
+            exp = retention.expiry(s.path, r["days"])
+            if exp:
+                rows.append({"session_id": s.session_id, "title": s.title, "expires_at": exp,
+                             "days_left": retention.days_left(exp), "archived": bool(s.archive_state)})
+        rows.sort(key=lambda x: x["expires_at"])
+        r["soonest"] = rows[:8]
+        r["within_30"] = sum(1 for x in rows if x["days_left"] < 30)
+        return r
+
+    @app.get("/api/retention")
+    def get_retention():
+        return _retention()
+
+    @app.post("/api/retention")
+    def post_retention(body: RetentionIn):
+        try:
+            retention.set_days(body.days)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _retention()
+
+    # --- archive -------------------------------------------------------------------
+    @app.get("/api/archive")
+    def archive_list():
+        return {"items": archive.list_archive(),
+                "auto": archive.settings().get("auto_archive") or {"enabled": False, "min_prompts": 1},
+                "dir": str(archive.archive_dir())}
+
+    @app.post("/api/archive/auto")
+    def archive_auto(body: AutoIn):
+        archive.set_auto(body.enabled, body.min_prompts)
+        res = archive.auto_run(idx.all(), trash.live_session_ids()) if body.enabled else {}
+        return {"ok": True, **res}
+
+    @app.post("/api/archive/sync")
+    def archive_sync():
+        return {"synced": archive.sync(idx.all(), trash.live_session_ids())}
+
+    @app.post("/api/sessions/{ref}/archive")
+    def archive_add(ref: str):
+        try:
+            m = archive.archive(get(ref))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"session_id": m["session_id"], "size": m["size"]}
+
+    @app.post("/api/sessions/{ref}/archive/restore")
+    def archive_restore(ref: str):
+        s = get(ref)
+        try:
+            m = archive.restore(s.session_id)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        idx.refresh()
+        return {"restored": m["restored"]}
+
+    @app.delete("/api/sessions/{ref}/archive")
+    def archive_remove(ref: str, confirm_only_copy: bool = False):
+        s = get(ref)
+        m = archive.load_manifest(s.session_id)
+        if not m:
+            raise HTTPException(404, "Not in the archive")
+        if archive.state_of(m) == "archive_only" and not confirm_only_copy:
+            raise HTTPException(409, "This is the only remaining copy: explicit confirmation required")
+        archive.remove(s.session_id)
+        idx.refresh()
+        return {"ok": True}
+
+    # --- deletion and trash ------------------------------------------------------
+    @app.get("/api/sessions/{ref}/delete-check")
+    def delete_check(ref: str):
+        s = get(ref)
+        return trash.check(s, tasks.task_view(s, state))
+
+    @app.post("/api/sessions/{ref}/delete")
+    def delete(ref: str, body: DeleteIn):
+        s = get(ref)
+        task = tasks.task_view(s, state)
+        info = trash.check(s, task)
+        if info["blocked"]:
+            raise HTTPException(409, " ".join(info["blocked"]))
+        if info["warnings"] and not body.confirm_warnings:
+            raise HTTPException(409, "There are warnings to confirm")
+        try:
+            m = trash.move_to_trash(s, idx, state, task)
+        except (PermissionError, FileExistsError, OSError) as e:
+            raise HTTPException(409, str(e))
+        return {"session_id": m["session_id"], "title": m["title"]}
+
+    @app.get("/api/trash")
+    def trash_list():
+        return trash.list_trash()
+
+    @app.post("/api/trash/{ref}/restore")
+    def trash_restore(ref: str):
+        try:
+            m = trash.restore(ref, idx, state)
+        except (LookupError, FileExistsError) as e:
+            raise HTTPException(409, str(e))
+        return {"session_id": m["session_id"], "title": m["title"]}
+
+    @app.delete("/api/trash/{ref}")
+    def trash_purge_one(ref: str):
+        gone = trash.purge(ref)
+        if not gone:
+            raise HTTPException(404, "Not in the trash")
+        return {"purged": len(gone)}
+
+    @app.delete("/api/trash")
+    def trash_purge_all():
+        return {"purged": len(trash.purge())}
+
+    @app.post("/api/new")
+    def new(body: NewIn):
+        try:
+            if body.template:
+                ns = actions.from_template(body.template, cwd=body.cwd, name=body.name,
+                                           prompt=body.prompt, model=body.model,
+                                           append_system_prompt=body.append_system_prompt)
+            else:
+                ns = actions.NewSession(cwd=body.cwd, name=body.name, prompt=body.prompt,
+                                        model=body.model,
+                                        append_system_prompt=body.append_system_prompt)
+            ns.cwd = str(Path(ns.cwd).expanduser())
+            if not Path(ns.cwd).is_dir():
+                raise FileNotFoundError(f"The folder {ns.cwd} does not exist")
+            if body.parent_remote:
+                state.add_link(ns.session_id, body.parent_remote, "handoff")
+            if body.parent_id:
+                parent = get(body.parent_id)
+                state.add_link(ns.session_id, parent.session_id, "handoff")
+                if body.close_parent:
+                    state.set_status(parent.session_id, "completed")
+            if body.mode == "command":
+                return {"session_id": ns.session_id, "command": ns.shell_command()}
+            if body.mode == "terminal":
+                argv = ns.args("interactive")
+                argv[0] = actions.claude_bin()
+                kind = terminal.open_terminal(ns.cwd, argv, title=ns.name or "Claude")
+                return {"session_id": ns.session_id, "terminal": kind}
+            if body.mode == "web":
+                argv = ns.args("interactive")
+                argv[0] = actions.claude_bin()
+                t = terms.spawn(argv, ns.cwd, ns.name or "New session", ns.session_id,
+                                body.cols, body.rows)
+                return {"session_id": ns.session_id, "tid": t.tid}
+            if body.mode != "bg":
+                raise ValueError("mode must be 'command', 'terminal', 'web' or 'bg'")
+            res = actions.start_session(ns, "bg")
+            return {"session_id": ns.session_id, "returncode": res.returncode,
+                    "output": (res.stdout + res.stderr).strip(),
+                    "resume_command": f"cd {ns.cwd} && claude --resume {ns.session_id}"}
+        except (ValueError, LookupError, FileNotFoundError, RuntimeError) as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/projects")
+    def projects():
+        """Working folders already used, to suggest them when creating a session."""
+        seen: dict[str, str] = {}
+        for s in idx.all():
+            if s.cwd and s.cwd not in seen:
+                seen[s.cwd] = s.last_ts or ""
+        return [{"cwd": c, "last_ts": t} for c, t in seen.items()]
+
+    @app.get("/api/templates")
+    def templates():
+        return actions.load_templates()
+
+    @app.post("/api/templates")
+    def save_template(body: TemplateIn):
+        actions.save_template(body.key, body.model_dump(exclude={"key"}))
+        return actions.load_templates()
+
+    @app.delete("/api/templates/{key}")
+    def delete_template(key: str):
+        actions.delete_template(key)
+        return actions.load_templates()
+
+    # --- session tree ------------------------------------------------------------------
+    @app.get("/api/tree")
+    def session_tree(all: bool = False):
+        from . import tree
+        idx.refresh()
+        ss = [s for s in idx.all() if s.n_prompts > 0 or all]
+        live = set(live_mod.live_sessions())
+        forest = tree.build(ss, state.all_links(), only_families=not all)
+
+        def mark(n):
+            n["live"] = n["session_id"] in live
+            for c in n["children"]:
+                mark(c)
+        for r in forest:
+            mark(r)
+        return forest
+
+    @app.get("/api/sessions/{ref}/lineage")
+    def session_lineage(ref: str):
+        from . import tree
+        s = get(ref)
+        return tree.lineage(s.session_id, idx.all(), state.all_links())
+
+    # --- sharing (.quirebook/ in the project) ---------------------------------------------------
+    def _share_sync():
+        from . import knowledge, projects
+        try:
+            registered = [p["root"] for p in state.registered_projects()]
+            groups = projects.group(idx.all(), registered, state.assigned())
+            return knowledge.auto_sync(groups, state, state.all_links())
+        except Exception:               # sharing must never break the session list
+            return {}
+
+    @app.get("/api/machine")
+    def this_machine():
+        from . import __version__, knowledge
+        m = knowledge.machine()
+        return {**m, "quirebook_version": __version__, "remote_mode": remote_mode}
+
+    @app.post("/api/machine")
+    def rename_machine(body: TitleIn):
+        from . import knowledge
+        try:
+            return knowledge.rename_machine(body.title)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/sessions/{ref}/private")
+    def session_private(ref: str, body: PrivateIn):
+        s = get(ref)
+        state.set_private(s.session_id, body.private)
+        _share_sync()
+        return {"private": body.private}
+
+    @app.post("/api/sessions/{ref}/assign")
+    def session_assign(ref: str, body: AssignIn):
+        s = get(ref)
+        root = None
+        if body.root:
+            root = str(Path(body.root).expanduser())
+            if not Path(root).is_dir():
+                raise HTTPException(400, f"The folder {root} does not exist")
+        state.assign(s.session_id, root)
+        return {"root": root}
+
+    def _project_root_or_404(root: str):
+        projects, groups, live, views, _ = _project_data()
+        if root not in groups:
+            raise HTTPException(404, "Project not found")
+        return projects, groups, live, views
+
+    @app.get("/api/project/knowledge")
+    def project_knowledge(root: str):
+        from . import knowledge
+        _, groups, *_ = _project_root_or_404(root)
+        local_ids = {s.session_id for s in groups[root]}
+        private = state.private_ids()
+        return {"shared": knowledge.is_shared(root), "initialised": knowledge.project_meta(root) is not None,
+                "machine": knowledge.machine(), "machines": knowledge.machines(root),
+                "others": knowledge.other_cards(root, local_ids), "team": knowledge.team(root),
+                "cards": len(knowledge.cards(root)),
+                "private": [s.session_id for s in groups[root] if s.session_id in private]}
+
+    @app.post("/api/project/share")
+    def project_share(body: ShareIn):
+        from . import knowledge
+        _, groups, *_ = _project_root_or_404(body.root)
+        try:
+            knowledge.set_shared(body.root, body.on)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        res = knowledge.sync_project(body.root, groups[body.root], state, state.all_links()) if body.on else {}
+        return {"shared": body.on, **res}
+
+    @app.get("/api/project/handoff")
+    def project_card_handoff(root: str, id: str):
+        from . import knowledge
+        _project_root_or_404(root)
+        try:
+            c = knowledge.find_card(root, id)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        base = c.get("title") or c["session_id"][:8]
+        return {"parent_remote": c["session_id"], "parent_title": base, "cwd": root,
+                "name": f"{base} – follow-up", "prompt": knowledge.handoff_prompt(c), "stale": False}
+
+    # --- reorganising --------------------------------------------------------------------
+    @app.get("/api/reorg")
+    def reorg_suggestions():
+        from . import reorg
+        _, groups, live, views, _ = _project_data()
+        return reorg.suggestions(idx.all(), groups, {k: v["status"] for k, v in views.items()},
+                                 live, state.assigned())
+
+    # --- other machines (remote) ----------------------------------------------------------
+    def _local_only(request: Request):
+        client = request.client.host if request.client else None
+        if not remote.is_local(request.headers.get("host"), client):
+            raise HTTPException(403, "Only from this machine's own browser")
+
+    @app.get("/api/remote-access")
+    def remote_access(request: Request):
+        client = request.client.host if request.client else None
+        local = remote.is_local(request.headers.get("host"), client)
+        d = remote.load()
+        return {"remote_mode": remote_mode, "hosts": d["hosts"], "key_set": bool(d.get("key")),
+                "key": d.get("key") if local else None, "local": local}
+
+    @app.post("/api/remote-access/key")
+    def remote_new_key(request: Request):
+        _local_only(request)
+        return {"key": remote.rotate_key()}
+
+    @app.post("/api/remote-access/hosts")
+    def remote_add_host(request: Request, body: HostIn):
+        _local_only(request)
+        try:
+            return {"hosts": remote.allow_host(body.host)}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/remote-access/hosts/{host}")
+    def remote_del_host(request: Request, host: str):
+        _local_only(request)
+        return {"hosts": remote.disallow_host(host)}
+
+    @app.get("/api/remotes")
+    def remotes_list():
+        return [remote.public(r) for r in remote.remotes()]
+
+    @app.post("/api/remotes")
+    def remotes_add(request: Request, body: RemoteIn):
+        _local_only(request)
+        try:
+            return remote.add_remote(body.name, body.url, body.key)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/remotes/{name}")
+    def remotes_del(request: Request, name: str):
+        _local_only(request)
+        try:
+            remote.remove_remote(name)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        return {"ok": True}
+
+    @app.get("/api/remotes/{name}")
+    def remotes_overview(name: str):
+        try:
+            return remote.overview(remote.get_remote(name))
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+
+    # --- team templates -----------------------------------------------------------------
+    @app.get("/api/team-templates")
+    def team_templates():
+        from . import projinit
+        return {"dirs": [str(d) for d in projinit.team_template_dirs()]}
+
+    @app.post("/api/team-templates")
+    def set_team_templates(body: DirsIn):
+        from . import projinit
+        try:
+            return {"dirs": projinit.set_team_template_dirs(body.dirs)}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    return app
