@@ -1,19 +1,20 @@
-"""Shared project knowledge, versioned with git in <project>/.quirebook/.
+"""Shared project knowledge: what is shared is knowledge, never transcripts.
 
-What is shared is knowledge, never transcripts (they contain secrets, tokens, personal paths):
+  .quirebook/project.json      in the code: stable project id and the team rules
+  sessions/<session-id>.json   one "card" per session: title, author, machine, status, goal,
+                               summary, outcome, open steps, topics, files touched (relative
+                               to the project), cost and tokens if the team allows it
+  machines/<machine-id>.json   where the project lives on each machine that uses it
 
-  .quirebook/project.json                 stable project id; "share": true turns sharing on
-  .quirebook/machines/<machine-id>.json   where the project lives on each machine that uses it
-  .quirebook/sessions/<session-id>.json   one "card" per session: title, author, machine, status,
-                                    goal, summary, outcome, open steps, topics, files touched
-                                    (relative to the project), cost and tokens
+Cards and machine files live on the separate git branch "quirebook" (gitsync.py): never on
+the code branch, synced (fetch + push) by Quirebook itself. Projects that are not git
+repositories, or whose team chose "folder", keep them in .quirebook/sessions and
+.quirebook/machines in the working tree, committed by hand. Both places are always read.
 
 A card never contains: prompts, answers, personal notes, absolute paths outside the
 project. Sessions marked private (qb private <id>) are not shared, and their card is removed.
-
-Quirebook writes the files; committing and pushing them stays with you (git add .quirebook && git commit).
-On another machine, after git pull, the cards of the other machines show up in the project
-(and in the pending tasks), and any of them can be continued here with a handoff.
+On another machine the cards of the other machines show up in the project, and any of them
+can be continued there with a handoff.
 """
 from __future__ import annotations
 
@@ -96,8 +97,12 @@ def project_meta(root: str | Path) -> dict | None:
 #                      seeing the card · auto: every session (as before policies existed)
 #   show_costs         cost and tokens on the cards and per person
 #   allow_transcripts  whole conversations may be shared on explicit request (not available yet)
+#   storage            branch: cards on the git branch "quirebook", synced automatically ·
+#                      folder: .quirebook/ in the working tree, committed by hand
 POLICIES = ("off", "review", "auto")
-TEAM_DEFAULTS = {"share_policy": "review", "show_costs": False, "allow_transcripts": False}
+TEAM_DEFAULTS = {"share_policy": "review", "show_costs": False, "allow_transcripts": False,
+                 "storage": "branch"}
+STORAGES = ("branch", "folder")       # git branch "quirebook" (synced by Quirebook) | .quirebook/ in the code
 
 
 def _write_meta(root: str | Path, meta: dict) -> None:
@@ -120,9 +125,18 @@ def team_settings(root: str | Path) -> dict:
         # before policies existed: "share": true meant every session, absent meant nothing yet
         out["share_policy"] = "auto" if meta.get("share") else ("review" if "share" not in meta else "off")
     for k, v in team.items():
-        if k == "share_policy" and v in POLICIES or k in ("show_costs", "allow_transcripts") and isinstance(v, bool):
+        if k == "share_policy" and v in POLICIES or k == "storage" and v in STORAGES \
+                or k in ("show_costs", "allow_transcripts") and isinstance(v, bool):
             out[k] = v
+    if out["storage"] == "branch" and not _is_repo(str(root)):
+        out["storage"] = "folder"             # not a git repository: only the folder is possible
     return out
+
+
+@lru_cache(maxsize=128)
+def _is_repo(root: str) -> bool:
+    from . import gitsync
+    return gitsync.is_repo(root)
 
 
 def set_team_settings(root: str | Path, **changes) -> dict:
@@ -134,6 +148,11 @@ def set_team_settings(root: str | Path, **changes) -> dict:
         if k == "share_policy":
             if v not in POLICIES:
                 raise ValueError(f"share_policy must be one of {', '.join(POLICIES)}")
+        elif k == "storage":
+            if v not in STORAGES:
+                raise ValueError(f"storage must be one of {', '.join(STORAGES)}")
+            if v == "branch" and not _is_repo(str(root)):
+                raise ValueError("The project is not a git repository: cards can only be kept in .quirebook/")
         elif k in ("show_costs", "allow_transcripts"):
             v = bool(v)
         else:
@@ -169,6 +188,100 @@ def set_personal_policy(root: str | Path, policy: str | None) -> None:
         p[str(root)] = policy
     s["share_personal"] = p
     _settings_path().write_text(json.dumps(s, indent=2))
+
+
+def sync_mode() -> str:
+    """auto: Quirebook fetches and pushes the cards branch by itself · manual: only on request."""
+    from .archive import settings
+    return "manual" if settings().get("share_sync") == "manual" else "auto"
+
+
+def set_sync_mode(mode: str) -> None:
+    from .archive import _settings_path, settings
+    if mode not in ("auto", "manual"):
+        raise ValueError("sync mode must be auto or manual")
+    s = settings()
+    s["share_sync"] = mode
+    _settings_path().write_text(json.dumps(s, indent=2))
+
+
+# --- consent before the first push ---------------------------------------------------------------
+# The cards branch goes to the project's own remote. The first time for a project (and again
+# whenever its remote address changes) you confirm it, seeing the address and, for GitHub,
+# whether the repository is public. Kept on this machine only.
+
+def _approvals() -> dict:
+    from .archive import settings
+    a = settings().get("share_push_ok")
+    return a if isinstance(a, dict) else {}
+
+
+def push_approved(root: str | Path, url: str | None = None) -> bool:
+    from . import gitsync
+    url = url if url is not None else gitsync.remote_url(root)
+    return bool(url) and _approvals().get(str(root)) == url
+
+
+def approve_push(root: str | Path, approved: bool = True) -> str | None:
+    from . import gitsync
+    from .archive import _settings_path, settings
+    url = gitsync.remote_url(root)
+    if approved and not url:
+        raise ValueError("The project has no git remote: there is nowhere to send the cards")
+    s = settings()
+    a = s.get("share_push_ok") if isinstance(s.get("share_push_ok"), dict) else {}
+    if approved:
+        a[str(root)] = url
+    else:
+        a.pop(str(root), None)
+    s["share_push_ok"] = a
+    _settings_path().write_text(json.dumps(s, indent=2))
+    return url
+
+
+_visibility: dict[str, str] = {}
+
+
+def remote_visibility(url: str | None) -> str:
+    """public | private | unknown. Only GitHub can be checked (with gh if it is set up,
+    else GitHub's public API: a repository it cannot see is private or not reachable)."""
+    import re as _re
+    import shutil
+    if not url:
+        return "unknown"
+    if url in _visibility:
+        return _visibility[url]
+    m = _re.match(r"^(?:https?://|ssh://)?(?:git@)?github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", url)
+    vis = "unknown"
+    if m:
+        owner, repo = m.groups()
+        try:
+            if shutil.which("gh"):
+                r = subprocess.run(["gh", "api", f"repos/{owner}/{repo}", "--jq", ".private"],
+                                   capture_output=True, text=True, timeout=8)
+                if r.returncode == 0 and r.stdout.strip() in ("true", "false"):
+                    vis = "private" if r.stdout.strip() == "true" else "public"
+            if vis == "unknown":
+                import urllib.error
+                import urllib.request
+                req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{repo}",
+                                             headers={"User-Agent": "quirebook", "Accept": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=6) as resp:
+                        vis = "private" if json.loads(resp.read()).get("private") else "public"
+                except urllib.error.HTTPError as e:
+                    vis = "private" if e.code == 404 else "unknown"
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            vis = "unknown"
+    _visibility[url] = vis
+    return vis
+
+
+def push_target(root: str | Path, check_visibility: bool = True) -> dict:
+    from . import gitsync
+    url = gitsync.remote_url(root)
+    return {"url": url, "approved": push_approved(root, url),
+            "visibility": remote_visibility(url) if (url and check_visibility) else "unknown"}
 
 
 def effective_policy(root: str | Path) -> str:
@@ -229,74 +342,91 @@ def card(s: SessionSummary, root: str, status: str | None, open_items: list[dict
 
 
 def _same(a: dict, b: dict) -> bool:
-    strip = lambda d: {k: v for k, v in d.items() if k != "updated_at"}
+    strip = lambda d: {k: v for k, v in d.items() if k not in ("updated_at", "last_seen")}
     return strip(a) == strip(b)
 
 
 def sessions_dir(root: str | Path) -> Path:
+    """The working-tree folder (storage "folder", and cards written before the branch)."""
     return Path(root) / ".quirebook" / "sessions"
 
 
-def write_card(root: str, c: dict) -> bool:
-    """Writes the card if it changed. True if the file was written."""
-    d = sessions_dir(root)
-    p = d / f"{c['session_id']}.json"
+def _dump(d: dict) -> bytes:
+    return (json.dumps(d, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def _load(raw) -> dict | None:
     try:
-        old = json.loads(p.read_text())
-        if _same(old, c):
-            return False
-    except (OSError, ValueError):
-        pass
-    d.mkdir(parents=True, exist_ok=True)
-    c = {**c, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    p.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
-    return True
+        d = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return d if isinstance(d, dict) else None
 
 
-def remove_card(root: str, session_id: str) -> bool:
-    p = sessions_dir(root) / f"{session_id}.json"
-    if p.exists():
-        p.unlink()
-        return True
-    return False
+class _Folder:
+    """.quirebook/sessions and .quirebook/machines in the working tree."""
+    def __init__(self, root):
+        self.base = Path(root) / ".quirebook"
+
+    def read(self) -> dict[str, bytes]:
+        out = {}
+        for sub in ("sessions", "machines"):
+            d = self.base / sub
+            for p in d.glob("*.json") if d.is_dir() else []:
+                try:
+                    if p.stat().st_size <= 200_000:
+                        out[f"{sub}/{p.name}"] = p.read_bytes()
+                except OSError:
+                    continue
+        return out
+
+    def apply(self, files: dict[str, bytes | None]) -> None:
+        for rel, data in files.items():
+            p = self.base / rel
+            if data is None:
+                p.unlink(missing_ok=True)
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
 
 
-def touch_machine(root: str) -> None:
-    """Records where the project lives on this machine (rewritten at most once a day)."""
-    m = machine()
-    d = Path(root) / ".quirebook" / "machines"
-    p = d / f"{m['id']}.json"
-    today = datetime.now(timezone.utc).date().isoformat()
-    try:
-        old = json.loads(p.read_text())
-        if old.get("root") == str(root) and old.get("name") == m["name"] and \
-                (old.get("last_seen") or "")[:10] == today:
-            return
-    except (OSError, ValueError):
-        pass
-    d.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"id": m["id"], "name": m["name"], "root": str(root),
-                             "last_seen": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                             "quirebook_version": QUIREBOOK_VERSION}, indent=2) + "\n")
+class _Branch:
+    """The git branch "quirebook" (see gitsync.py)."""
+    def __init__(self, root):
+        self.root = root
+
+    def read(self) -> dict[str, bytes]:
+        from . import gitsync
+        try:
+            return gitsync.read_files(self.root)
+        except gitsync.GitError:
+            return {}
+
+    def apply(self, files: dict[str, bytes | None]) -> None:
+        from . import gitsync
+        gitsync.write(self.root, files)
 
 
-def sync_project(root: str, sessions: list[SessionSummary], state, links: list[dict] | None = None) -> dict:
-    """Writes/updates the cards of this machine's sessions of the project."""
+def _store(root):
+    return _Branch(root) if team_settings(root)["storage"] == "branch" else _Folder(root)
+
+
+def _plan(root: str, sessions: list[SessionSummary], state, links, existing: dict[str, bytes]) -> tuple[dict, list, list]:
+    """The files this machine wants changed: {path: bytes | None}, written ids, removed ids."""
     from .tasks import effective_status, items
     private = state.private_ids()
     policy = effective_policy(root)
     published = state.published_ids()
     show_costs = team_settings(root)["show_costs"]
-    parents = {}
-    for l in links or []:
-        parents[l["child_id"]] = {"session_id": l["parent_id"], "kind": l["kind"]}
-    written, removed = [], []
+    parents = {l["child_id"]: {"session_id": l["parent_id"], "kind": l["kind"]} for l in links or []}
+    changes, written, removed = {}, [], []
     for s in sessions:
         if s.n_prompts == 0 or s.archive_state == "archive_only":
             continue
-        if s.session_id in private or (policy == "review" and s.session_id not in published) \
-                or policy == "off":
-            if remove_card(root, s.session_id):
+        path = f"sessions/{s.session_id}.json"
+        if s.session_id in private or policy == "off" or (policy == "review" and s.session_id not in published):
+            if path in existing:
+                changes[path] = None
                 removed.append(s.session_id)
             continue
         status, _ = effective_status(s, state.get(s.session_id))
@@ -307,11 +437,88 @@ def sync_project(root: str, sessions: list[SessionSummary], state, links: list[d
         c = card(s, root, status, open_items, parent)
         if not show_costs:
             c.pop("cost_usd", None); c.pop("tokens", None)
-        if write_card(root, c):
-            written.append(s.session_id)
-    if written or (sessions_dir(root).is_dir() and any(sessions_dir(root).glob("*.json"))):
-        touch_machine(root)               # only once something of ours is shared
-    return {"written": written, "removed": removed}
+        old = _load(existing.get(path))
+        if old is not None and _same(old, c):
+            continue
+        changes[path] = _dump({**c, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        written.append(s.session_id)
+    # where the project lives on this machine: once something of ours is shared, at most daily
+    m = machine()
+    mine = [p for p, raw in existing.items() if p.startswith("sessions/") and p not in changes
+            and ((_load(raw) or {}).get("machine") or {}).get("id") == m["id"]]
+    if written or mine:
+        mpath = f"machines/{m['id']}.json"
+        old = _load(existing.get(mpath)) or {}
+        today = datetime.now(timezone.utc).date().isoformat()
+        if old.get("root") != str(root) or old.get("name") != m["name"] or (old.get("last_seen") or "")[:10] != today:
+            changes[mpath] = _dump({"id": m["id"], "name": m["name"], "root": str(root),
+                                    "last_seen": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                    "quirebook_version": QUIREBOOK_VERSION})
+    return changes, written, removed
+
+
+def sync_project(root: str, sessions: list[SessionSummary], state, links: list[dict] | None = None) -> dict:
+    """Writes/updates/removes this machine's cards of the project (no network)."""
+    store = _store(root)
+    changes, written, removed = _plan(root, sessions, state, links, store.read())
+    if changes or isinstance(store, _Branch):
+        store.apply(changes)              # branch: also moves the local tip onto the fetched one
+    return {"written": written, "removed": removed, "storage": team_settings(root)["storage"]}
+
+
+# Network sync of the branch: fetch, put this machine's cards on top, push. In memory per
+# project: when it last happened and the last error, for the page.
+_net: dict[str, dict] = {}
+
+
+def sync_network(root: str, sessions: list[SessionSummary], state, links: list[dict] | None = None) -> dict:
+    from . import gitsync
+    info = _net.setdefault(str(root), {})
+    if team_settings(root)["storage"] != "branch":
+        return {"ok": False, "error": "cards are kept in .quirebook/ (folder): commit and push them with git"}
+    try:
+        first = sync_project(root, sessions, state, links)      # saved locally even when offline
+        got = gitsync.fetch(root)
+        res = sync_project(root, sessions, state, links)        # again, on top of what was fetched
+        res["written"] = sorted(set(first["written"]) | set(res["written"]))
+        res["removed"] = sorted(set(first["removed"]) | set(res["removed"]))
+        url = gitsync.remote_url(root)
+        if url and gitsync.local_tip(root) and not push_approved(root, url) \
+                and gitsync.status(root)["ahead"]:
+            info.update(needs_approval=True, remote_url=url, error=None)
+            return {"ok": True, "fetched": got, "pushed": False, "needs_approval": True,
+                    "remote_url": url, **res, "remote": gitsync.remote_name(root)}
+        info.pop("needs_approval", None)
+        pushed = gitsync.push(root) if gitsync.local_tip(root) else False
+        if not pushed and gitsync.remote_name(root) and gitsync.local_tip(root):
+            raise gitsync.GitError("push failed")
+        info.update(at=datetime.now(timezone.utc).isoformat(timespec="seconds"), error=None)
+        return {"ok": True, "fetched": got, "pushed": pushed, **res,
+                "remote": gitsync.remote_name(root)}
+    except gitsync.GitError as e:
+        if "rejected" in str(e):                  # someone pushed in between: once more
+            try:
+                gitsync.fetch(root)
+                res = sync_project(root, sessions, state, links)
+                gitsync.push(root)
+                info.update(at=datetime.now(timezone.utc).isoformat(timespec="seconds"), error=None)
+                return {"ok": True, "fetched": True, "pushed": True, **res}
+            except gitsync.GitError as e2:
+                e = e2
+        info.update(error=str(e), error_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        return {"ok": False, "error": str(e)}
+
+
+def sync_status(root: str) -> dict:
+    from . import gitsync
+    st = team_settings(root)["storage"]
+    out = {"storage": st, **_net.get(str(root), {})}
+    if st == "branch":
+        try:
+            out.update(gitsync.status(root))
+        except gitsync.GitError as e:
+            out["error"] = str(e)
+    return out
 
 
 def to_review(root: str | Path, sessions: list[SessionSummary], state) -> list[SessionSummary]:
@@ -323,11 +530,20 @@ def to_review(root: str | Path, sessions: list[SessionSummary], state) -> list[S
             and s.archive_state != "archive_only"]
 
 
+_local_at: dict[str, float] = {}
+LOCAL_EVERY = 60          # seconds: on the branch, a local check costs a few git calls
+
+
 def auto_sync(groups: dict[str, list[SessionSummary]], state, links: list[dict]) -> dict:
-    """For every project with sharing turned on."""
+    """For every project with sharing turned on (local only: no network)."""
+    import time
     out = {}
     for root, ss in groups.items():
         if Path(root).is_dir() and is_shared(root):
+            if team_settings(root)["storage"] == "branch":
+                if time.time() - _local_at.get(root, 0) < LOCAL_EVERY:
+                    continue
+                _local_at[root] = time.time()
             try:
                 res = sync_project(root, ss, state, links)
             except OSError:
@@ -339,31 +555,38 @@ def auto_sync(groups: dict[str, list[SessionSummary]], state, links: list[dict])
 
 # --- reading ---------------------------------------------------------------------------------
 
+def _all_files(root) -> dict[str, bytes]:
+    """Both places: the branch (local, else as fetched) and the working-tree folder.
+    The same session in both: the most recently updated card wins."""
+    files = _Folder(root).read()
+    if _is_repo(str(root)):
+        for path, raw in _Branch(root).read().items():
+            old = _load(files.get(path)) or {}
+            new = _load(raw) or {}
+            if path not in files or (new.get("updated_at") or new.get("last_seen") or "") >= \
+                    (old.get("updated_at") or old.get("last_seen") or ""):
+                files[path] = raw
+    return files
+
+
 def cards(root: str | Path) -> list[dict]:
     out = []
-    d = sessions_dir(root)
-    if not d.is_dir():
-        return out
-    for p in d.glob("*.json"):
-        try:
-            c = safe.card(json.loads(p.read_text()))    # written by anyone with repo access
-        except (OSError, ValueError):
-            continue
-        if c:
-            out.append(c)
+    for path, raw in _all_files(root).items():
+        if path.startswith("sessions/"):
+            c = safe.card(_load(raw))             # written by anyone with repo access
+            if c:
+                out.append(c)
     out.sort(key=lambda c: c.get("last_ts") or "", reverse=True)
     return out
 
 
 def machines(root: str | Path) -> list[dict]:
     out = []
-    d = Path(root) / ".quirebook" / "machines"
     me = machine()["id"]
-    for p in sorted(d.glob("*.json")) if d.is_dir() else []:
-        try:
-            m = safe.machine_entry(json.loads(p.read_text()))
-        except (OSError, ValueError):
+    for path, raw in sorted(_all_files(root).items()):
+        if not path.startswith("machines/"):
             continue
+        m = safe.machine_entry(_load(raw))
         if not m:
             continue
         m["this"] = m.get("id") == me

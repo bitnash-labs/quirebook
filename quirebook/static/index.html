@@ -1251,6 +1251,18 @@ async function act(name, d) {
         await api(all ? "/api/trash" : `/api/trash/${d.id}`, {method: "DELETE"}); toast("Permanently deleted"); return render();
       }
       case "publish-preview": return previewPublish(d.id);
+      case "share-approve": return approvePush(d.root);
+      case "share-revoke": {
+        await post("/api/project/push-approval", {root: d.root});
+        toast("Sending stopped: the next sync asks again"); return refreshCurrent();
+      }
+      case "share-sync": {
+        const done = busy(d.el, "Syncing…");
+        try { const r = await post("/api/project/sync", {root: d.root});
+              toast(r.ok ? `Synced${r.written?.length ? ` · ${plural(r.written.length, "card", "cards")} sent` : ""}` : `Sync failed: ${r.error}`); }
+        finally { done(); }
+        return refreshCurrent();
+      }
       default:
         if (ACT2[name]) return await ACT2[name](d);
     }
@@ -1326,8 +1338,9 @@ async function renderKnowledge(d) {
   box.innerHTML = `<h3>Sharing <span class="meta" style="font-weight:normal">· other machines and people</span></h3>
     ${!k.initialised ? `<p class="meta">To share, the project needs a stable id: <a class="link" data-act="init" data-dir="${esc(d.root)}">initialise it</a> first.</p>` : `
     <div class="row"><label class="check" style="margin:0"><input type="checkbox" data-share="1" data-root="${esc(d.root)}" ${k.shared ? "checked" : ""}>
-      <span>Share with the team (cards in <code>.quirebook/</code>)</span></label>
-      <span class="meta">${k.shared ? `${plural(k.cards, "card", "cards")} · commit and push <code>.quirebook/</code> with git to share them` : "summaries, status and open steps; never transcripts or notes"}</span></div>
+      <span>Share with the team</span></label>
+      <span class="meta">${k.shared ? plural(k.cards, "card", "cards") : "summaries, status and open steps; never transcripts or notes"}</span></div>
+    ${k.shared && k.sync ? syncLine(k.sync, d.root) : ""}
     ${teamSettingsBox(k, d.root)}
     ${k.published.length && k.effective === "review" ? `<div class="meta">${plural(k.published.length, "session", "sessions")} published by you.</div>` : ""}
     ${review}
@@ -1803,6 +1816,35 @@ document.addEventListener("click", async e => {
 });
 
 // ============================================================ TEAM SETTINGS and PUBLISHING
+async function approvePush(root) {
+  let t; try { t = await api(`/api/project/push-target?root=${encodeURIComponent(root)}`); } catch (e) { return toast(e.message); }
+  if (!t.url) return;
+  const vis = {public: `<div class="box danger"><b>This repository is public</b>: anyone can read the cards (titles, goals, summaries, open steps).</div>`,
+               private: `<p class="meta">The repository is <b>private</b>: only people with access to it see the cards.</p>`,
+               unknown: `<p class="meta">Quirebook cannot tell whether this repository is public: check who can read it.</p>`}[t.visibility];
+  const ok = await ask({title: "Send the cards to the team?", ok: "Send and keep syncing", danger: t.visibility === "public",
+    html: `<p>The cards you publish go to the branch <code>quirebook</code> of <code>${esc(t.url)}</code>, the project's own remote. Never the code, the conversations or your notes.</p>${vis}
+           <p class="meta">You confirm this once per project (and again if its remote changes). Until then everything stays on this machine. “stop sending” withdraws it.</p>`});
+  if (!ok) return toast("Not sent: the cards stay on this machine");
+  try { const r = await post("/api/project/sync", {root, approve: true}); toast(r.ok ? "Sent: the team will see the cards" : `Sync failed: ${r.error}`); }
+  catch (e) { toast(e.message); }
+  refreshCurrent();
+}
+
+function syncLine(sy, root) {
+  if (sy.storage === "folder") return `<div class="meta">Cards in <code>.quirebook/</code>: commit and push them with git to share them.</div>`;
+  const when = sy.at ? `synced ${ago(sy.at)}` : "not synced yet";
+  const pending = sy.ahead ? ` · ${sy.ahead} change${sy.ahead > 1 ? "s" : ""} to send` : "";
+  return `<div class="row meta" style="gap:8px;margin:4px 0">
+      <span>Cards on the git branch <code>quirebook</code>${sy.remote ? ` (${esc(sy.remote)})` : " · no remote: only on this machine"} · ${sy.running ? "syncing…" : esc(when)}${pending}${sy.mode === "manual" ? " · manual sync" : ""}</span>
+      ${sy.remote ? `<button class="small" data-act="share-sync" data-root="${esc(root)}">Sync now</button>` : ""}
+      ${sy.push?.approved ? `<a class="link" data-act="share-revoke" data-root="${esc(root)}" title="The next sync will ask again before sending">stop sending</a>` : ""}</div>
+    ${sy.needs_approval || (sy.ahead && sy.push && sy.push.url && !sy.push.approved) ? `<div class="box info row" style="margin:4px 0">
+      <span>Cards ready to send to <code>${esc(sy.push?.url || sy.remote_url || "")}</code>: nothing has left this machine yet.</span>
+      <span class="spacer"></span><button class="small primary" data-act="share-approve" data-root="${esc(root)}">Review and send…</button></div>` : ""}
+    ${sy.error ? `<div class="box danger" style="margin:4px 0">Sync failed: ${esc(sy.error)}<br><span class="meta">Your cards are saved on the local branch and will be sent at the next sync.</span></div>` : ""}`;
+}
+
 function teamSettingsBox(k, root) {
   if (!k.initialised) return "";
   const t = k.settings;
@@ -1813,6 +1855,10 @@ function teamSettingsBox(k, root) {
       <label class="f">For me <span class="meta">(only on this machine; stricter, never looser)</span><select data-team="personal" data-root="${esc(root)}">
         <option value="">Follow the project rule</option>${["review", "off"].map(v => `<option value="${v}" ${k.personal === v ? "selected" : ""}>${pol[v]}</option>`).join("")}</select></label>
     </div>
+    <label class="f">Where the cards live<select data-team="storage" data-root="${esc(root)}">
+      <option value="branch" ${t.storage === "branch" ? "selected" : ""}>Git branch “quirebook”: Quirebook syncs it, the code stays clean</option>
+      <option value="folder" ${t.storage === "folder" ? "selected" : ""}>Folder .quirebook/ in the code: you commit and push</option></select></label>
+    <label class="check"><input type="checkbox" data-team="sync_mode" data-root="${esc(root)}" ${k.sync?.mode !== "manual" ? "checked" : ""}><span>Sync automatically <span class="meta">(yours, all projects: fetch and push the branch by itself)</span></span></label>
     <label class="check"><input type="checkbox" data-team="show_costs" data-root="${esc(root)}" ${t.show_costs ? "checked" : ""}><span>Show cost and tokens on the cards and per person</span></label>
     <label class="check"><input type="checkbox" data-team="allow_transcripts" data-root="${esc(root)}" ${t.allow_transcripts ? "checked" : ""}><span>Allow sharing whole conversations on request <span class="meta">(not available yet: no effect for now)</span></span></label>
     <div class="meta">Now in effect for you: <b>${esc(k.effective)}</b>.</div></details>`;
@@ -1835,8 +1881,10 @@ async function previewPublish(sid) {
   const ok = await ask({title: p.published ? "Shared with the team" : "Share with the team?", ok: p.published ? "Stop sharing" : "Publish", html});
   if (!ok) return;
   try {
-    await post(`/api/sessions/${encodeURIComponent(sid)}/publish`, {published: !p.published});
-    toast(p.published ? "No longer shared: the card was removed" : "Published: commit and push .quirebook/ to share it");
+    var r = await post(`/api/sessions/${encodeURIComponent(sid)}/publish`, {published: !p.published});
+    toast(p.published ? "No longer shared: the card was removed"
+      : p.storage === "folder" ? "Published: commit and push .quirebook/ to share it" : "Published: the team sees it after the sync (a few seconds)");
+    if (!p.published && r?.push?.url && !r.push.approved) await approvePush(r.push.root);
   } catch (e) { return toast(e.message); }
   refreshCurrent();
 }
@@ -1844,7 +1892,7 @@ async function previewPublish(sid) {
 document.addEventListener("change", async e => {
   const el = e.target.closest("[data-team]"); if (!el) return;
   const key = el.dataset.team, body = {root: el.dataset.root};
-  body[key] = el.type === "checkbox" ? el.checked : el.value;
+  body[key] = key === "sync_mode" ? (el.checked ? "auto" : "manual") : el.type === "checkbox" ? el.checked : el.value;
   try { await post("/api/project/team", body); toast("Team rules saved"); } catch (err) { toast(err.message); }
   S.teamOpen = true; refreshCurrent();
 });

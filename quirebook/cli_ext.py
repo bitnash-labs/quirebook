@@ -74,6 +74,26 @@ def cmd_tree(args):
 
 # --- sharing -----------------------------------------------------------------------------
 
+def _push_ok(root, yes: bool = False) -> bool:
+    """Before the first push of a project's cards (or to a new remote address): ask."""
+    from . import knowledge
+    t = knowledge.push_target(root)
+    if not t["url"] or t["approved"]:
+        return True
+    vis = {"public": "PUBLIC: anyone can read the cards", "private": "private",
+           "unknown": "visibility unknown"}[t["visibility"]]
+    print(f"The cards will be sent to the branch 'quirebook' of {t['url']} ({vis}).")
+    if not yes:
+        if not sys.stdin.isatty():
+            print("Confirm with: qb share sync --yes")
+            return False
+        if input("Send them, and keep syncing this project? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Not sent: the cards stay on the local branch.")
+            return False
+    knowledge.approve_push(root)
+    return True
+
+
 def cmd_share(args):
     from . import knowledge
     from .tasks import State
@@ -91,7 +111,12 @@ def cmd_share(args):
         if args.action == "set":
             onoff = lambda v: None if v is None else v == "on"
             knowledge.set_team_settings(root, share_policy=args.policy, show_costs=onoff(args.costs),
-                                        allow_transcripts=onoff(args.transcripts))
+                                        allow_transcripts=onoff(args.transcripts), storage=args.storage)
+            if args.sync:
+                knowledge.set_sync_mode(args.sync)
+            if args.stop_sending:
+                knowledge.approve_push(root, False)
+                print("Sending stopped for this project: the next sync asks again.")
             if args.mine:
                 knowledge.set_personal_policy(root, None if args.mine == "follow" else args.mine)
             args.action = "status"
@@ -100,13 +125,25 @@ def cmd_share(args):
     if args.action in ("on", "sync"):
         if not knowledge.is_shared(root):
             sys.exit(f"Sharing is off for {root}: qb share on {root}")
-        res = knowledge.sync_project(root, groups.get(root, []), state, state.all_links())
-        print(f"Cards written: {len(res['written'])}, removed: {len(res['removed'])}")
+        if knowledge.team_settings(root)["storage"] == "branch" and not args.local:
+            _push_ok(root, args.yes)
+            res = knowledge.sync_network(root, groups.get(root, []), state, state.all_links())
+            if not res["ok"]:
+                print(f"Cards written: {len(res.get('written', []))} (saved on the local branch)")
+                sys.exit(f"Sync failed: {res['error']}")
+            where = ("pushed to " + res["remote"] if res["pushed"] else
+                     "saved locally: sending not confirmed" if res.get("needs_approval") else
+                     "up to date" if res.get("remote") else "saved locally (no remote)")
+            print(f"Cards written: {len(res['written'])}, removed: {len(res['removed'])} · branch 'quirebook' {where}")
+        else:
+            res = knowledge.sync_project(root, groups.get(root, []), state, state.all_links())
+            print(f"Cards written: {len(res['written'])}, removed: {len(res['removed'])}")
         if knowledge.effective_policy(root) == "review":
             n = len(knowledge.to_review(root, groups.get(root, []), state))
             if n:
                 print(f"{n} session(s) waiting for your review: qb share status, then qb publish <id>")
-        print(f"Next: git -C {root} add .quirebook && git -C {root} commit -m 'Quirebook: session cards'")
+        if knowledge.team_settings(root)["storage"] == "folder":
+            print(f"Next: git -C {root} add .quirebook && git -C {root} commit -m 'Quirebook: session cards'")
         return
     # status
     me = knowledge.machine()
@@ -117,6 +154,13 @@ def cmd_share(args):
           f"{', your limit: ' + mine if mine else ''}; this machine: {me['name']}, {me['id'][:8]})")
     print(f"Costs on cards: {'visible' if t['show_costs'] else 'hidden'} · "
           f"whole conversations: {'allowed' if t['allow_transcripts'] else 'never'}")
+    sy = knowledge.sync_status(root)
+    if sy["storage"] == "branch":
+        print(f"Cards on the git branch 'quirebook' (remote: {sy.get('remote') or 'none'}; "
+              f"{sy.get('ahead', 0)} to push, {sy.get('behind', 0)} to fetch; sync {knowledge.sync_mode()})"
+              + (f"\n  last error: {sy['error']}" if sy.get("error") else ""))
+    else:
+        print("Cards in .quirebook/ (folder): commit and push them with git")
     waiting = knowledge.to_review(root, groups.get(root, []), state)
     if waiting:
         print(f"\nWaiting for your review ({len(waiting)}): see the card with `qb publish <id> --preview`")
@@ -169,7 +213,13 @@ def cmd_publish(args):
         print(f"{s.session_id[:8]}  {'unpublished' if args.undo else 'published'}"
               f"  (cards written {len(res['written'])}, removed {len(res['removed'])})")
     if not args.preview:
-        print("Then commit and push .quirebook/ with git.")
+        if knowledge.team_settings(root)["storage"] == "folder":
+            print("Then commit and push .quirebook/ with git.")
+        else:
+            sent = _push_ok(root)
+            res = knowledge.sync_network(root, groups.get(root, []), state, state.all_links())
+            print(("Synced with the team (branch 'quirebook')." if sent else "Saved on the local branch only.")
+                  if res["ok"] else f"Not synced yet: {res['error']}")
 
 
 # --- board -------------------------------------------------------------------------------
@@ -416,6 +466,13 @@ def register(sub) -> None:
     sp.add_argument("--transcripts", choices=["on", "off"], help="allow sharing whole conversations (set)")
     sp.add_argument("--mine", choices=["follow", "off", "review", "auto"],
                     help="your own limit for this project (stricter than the rule, never looser)")
+    sp.add_argument("--storage", choices=["branch", "folder"],
+                    help="where cards live: git branch 'quirebook' (synced by Quirebook) or .quirebook/ in the code")
+    sp.add_argument("--sync", choices=["auto", "manual"], help="your setting: fetch/push the branch by itself or only on `qb share sync`")
+    sp.add_argument("--local", action="store_true", help="sync: no network, only this machine's cards")
+    sp.add_argument("--yes", action="store_true", help="sync: confirm sending the cards to the project's remote")
+    sp.add_argument("--stop-sending", action="store_true",
+                    help="set: withdraw your OK to push this project's cards (asked again next time)")
     sp.add_argument("-n", "--limit", type=int, default=30)
     sp.set_defaults(func=cmd_share)
 

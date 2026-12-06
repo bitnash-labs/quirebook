@@ -74,7 +74,7 @@ def machine_entry(m) -> dict | None:
     if not isinstance(m, dict):
         return None
     return {"id": text(m.get("id"), 80), "name": text(m.get("name"), 120),
-            "root": text(m.get("root"), 1000), "seen": text(m.get("seen"), 40)}
+            "root": text(m.get("root"), 1000), "last_seen": text(m.get("last_seen"), 40)}
 
 
 def remote_session(s) -> dict | None:

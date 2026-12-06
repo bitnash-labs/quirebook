@@ -122,6 +122,13 @@ class TeamIn(BaseModel):
     show_costs: bool | None = None
     allow_transcripts: bool | None = None
     personal: str | None = None    # your own limit: "" = follow the project, else off|review|auto
+    storage: str | None = None     # branch | folder
+    sync_mode: str | None = None   # auto | manual (yours, all projects)
+
+
+class SyncIn(BaseModel):
+    root: str
+    approve: bool = False          # also confirms sending to the project's remote from now on
 
 
 class PublishIn(BaseModel):
@@ -865,12 +872,46 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         return tree.lineage(s.session_id, idx.all(), state.all_links())
 
     # --- sharing (.quirebook/ in the project) ---------------------------------------------------
+    import threading
+    import time as _time
+    net_running: set[str] = set()
+    net_last: dict[str, float] = {}
+    NET_EVERY = 600                     # seconds between automatic fetch/push of a project
+
+    def _groups():
+        from . import projects
+        registered = [p["root"] for p in state.registered_projects()]
+        return projects.group(idx.all(), registered, state.assigned())
+
+    def _net_sync(root: str, force: bool = False) -> None:
+        """Fetch + push of the cards branch, in the background (never blocks a page)."""
+        from . import knowledge
+        if root in net_running or (not force and (knowledge.sync_mode() == "manual"
+                                                  or _time.time() - net_last.get(root, 0) < NET_EVERY)):
+            return
+        if not knowledge.is_shared(root) or knowledge.team_settings(root)["storage"] != "branch":
+            return
+        net_running.add(root)
+        net_last[root] = _time.time()
+
+        def run():
+            try:
+                knowledge.sync_network(root, _groups().get(root, []), state, state.all_links())
+            except Exception as e:           # reported on the page, never raised in a thread
+                knowledge._net.setdefault(root, {}).update(error=str(e))
+            finally:
+                net_running.discard(root)
+        threading.Thread(target=run, daemon=True).start()
+
     def _share_sync():
-        from . import knowledge, projects
+        from . import knowledge
         try:
-            registered = [p["root"] for p in state.registered_projects()]
-            groups = projects.group(idx.all(), registered, state.assigned())
-            return knowledge.auto_sync(groups, state, state.all_links())
+            groups = _groups()
+            res = knowledge.auto_sync(groups, state, state.all_links())
+            for root in groups:
+                if root.startswith("/") and Path(root).is_dir() and knowledge.project_meta(root):
+                    _net_sync(root)
+            return res
         except Exception:               # sharing must never break the session list
             return {}
 
@@ -890,9 +931,13 @@ def create_app(remote_mode: bool = False) -> FastAPI:
 
     @app.post("/api/sessions/{ref}/private")
     def session_private(ref: str, body: PrivateIn):
+        from . import knowledge
         s = get(ref)
         state.set_private(s.session_id, body.private)
-        _share_sync()
+        root = _root_of(s)
+        if root and knowledge.is_shared(root):
+            knowledge.sync_project(root, _groups().get(root, [s]), state, state.all_links())
+            _net_sync(root, force=True)
         return {"private": body.private}
 
     @app.post("/api/sessions/{ref}/assign")
@@ -919,6 +964,8 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         local_ids = {s.session_id for s in groups[root]}
         private = state.private_ids()
         initialised = knowledge.project_meta(root) is not None
+        if initialised and knowledge.is_shared(root):
+            _net_sync(root)               # at most every 10 minutes, in the background
         settings = knowledge.team_settings(root) if initialised else dict(knowledge.TEAM_DEFAULTS)
         team = knowledge.team(root)
         if not settings["show_costs"]:
@@ -931,6 +978,9 @@ def create_app(remote_mode: bool = False) -> FastAPI:
                 "others": knowledge.other_cards(root, local_ids), "team": team,
                 "cards": len(knowledge.cards(root)),
                 "published": [s.session_id for s in groups[root] if s.session_id in state.published_ids()],
+                "sync": {**knowledge.sync_status(root), "mode": knowledge.sync_mode(),
+                         "running": root in net_running,
+                         "push": knowledge.push_target(root, check_visibility=False)} if initialised else None,
                 "to_review": [{"session_id": s.session_id, "title": s.title, "last_ts": s.last_ts}
                               for s in knowledge.to_review(root, groups[root], state)],
                 "private": [s.session_id for s in groups[root] if s.session_id in private]}
@@ -942,13 +992,18 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         try:
             settings = knowledge.set_team_settings(body.root, share_policy=body.share_policy,
                                                    show_costs=body.show_costs,
-                                                   allow_transcripts=body.allow_transcripts)
+                                                   allow_transcripts=body.allow_transcripts,
+                                                   storage=body.storage)
             if body.personal is not None:
                 knowledge.set_personal_policy(body.root, body.personal or None)
+            if body.sync_mode:
+                knowledge.set_sync_mode(body.sync_mode)
         except ValueError as e:
             raise HTTPException(409 if "not initialised" in str(e) else 400, str(e))
         res = knowledge.sync_project(body.root, groups[body.root], state, state.all_links()) \
             if knowledge.is_shared(body.root) else {}
+        if res:
+            _net_sync(body.root, force=True)
         return {"settings": settings, "personal": knowledge.personal_policy(body.root),
                 "effective": knowledge.effective_policy(body.root), **res}
 
@@ -973,6 +1028,7 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         if not knowledge.team_settings(root)["show_costs"]:
             c.pop("cost_usd", None); c.pop("tokens", None)
         return {"root": root, "policy": knowledge.effective_policy(root), "card": c,
+                "storage": knowledge.team_settings(root)["storage"],
                 "published": s.session_id in state.published_ids(),
                 "private": s.session_id in state.private_ids()}
 
@@ -988,9 +1044,49 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         if body.published and not s.ai_summary:
             raise HTTPException(409, "Summarise the session first: the card is made from its summary")
         state.set_published(s.session_id, body.published)
-        _, groups, *_ = _project_data()
-        res = knowledge.sync_project(root, groups.get(root, [s]), state, state.all_links())
-        return {"published": body.published, **res}
+        res = knowledge.sync_project(root, _groups().get(root, [s]), state, state.all_links())
+        _net_sync(root, force=True)       # the team sees it without anyone running git
+        out = {"published": body.published, **res}
+        if knowledge.team_settings(root)["storage"] == "branch":
+            from . import gitsync
+            url = gitsync.remote_url(root)
+            out["push"] = {"url": url, "approved": knowledge.push_approved(root, url), "root": root}
+        return out
+
+    @app.post("/api/project/sync")
+    def project_sync(body: SyncIn):
+        """Sync now (waits for the result, for the button and the CLI)."""
+        from . import knowledge
+        _project_root_or_404(body.root)
+        if body.root in net_running:
+            raise HTTPException(409, "A sync of this project is already running")
+        if body.approve:
+            try:
+                knowledge.approve_push(body.root)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+        net_running.add(body.root)
+        try:
+            res = knowledge.sync_network(body.root, _groups().get(body.root, []), state, state.all_links())
+        finally:
+            net_running.discard(body.root)
+            net_last[body.root] = _time.time()
+        return res
+
+    @app.get("/api/project/push-target")
+    def project_push_target(root: str):
+        """Where the cards would be sent, and whether that is already confirmed (asked before the first push)."""
+        from . import knowledge
+        _project_root_or_404(root)
+        return knowledge.push_target(root)
+
+    @app.post("/api/project/push-approval")
+    def project_push_revoke(body: SyncIn):
+        """Stop sending (the next push asks again)."""
+        from . import knowledge
+        _project_root_or_404(body.root)
+        knowledge.approve_push(body.root, False)
+        return knowledge.push_target(body.root, check_visibility=False)
 
     # --- board --------------------------------------------------------------------------------
     def _board_data():

@@ -304,10 +304,30 @@ For an initialised project (`qb init`, which gives it a stable id in `.quirebook
 
 ```bash
 qb share on            # in the project folder (rule: review)
-qb share status        # what is waiting for your review
-qb publish <id> --preview && qb publish <id>
-git add .quirebook && git commit -m "qb: session cards" && git push
+qb share status        # what is waiting for your review, sync state
+qb publish <id> --preview && qb publish <id>      # published and synced with the team
 ```
+
+**Where the cards live**: on the separate git branch **`quirebook`** (default for git
+repositories). Quirebook writes it with git plumbing and a temporary index: no checkout, your
+current branch, staged files and working tree are never touched, and the code history and pull
+requests stay clean. It syncs by itself (fetch, put this machine's cards on top, push): right
+after you publish or change the rules, then every 10 minutes while `qb serve` runs, or with
+**Sync now** / `qb share sync`. Each file belongs to one session or machine, so there is
+nothing to merge. Network calls never ask for a password: if git needs credentials the page
+says so (run `git fetch` once in a terminal, or set up an SSH key / credential helper); your
+cards stay on the local branch and go out at the next sync. `qb share set --sync manual`
+turns the automatic sync off for you.
+
+**Nothing is sent before you confirm it.** The first push of a project (and again whenever its
+remote address changes) asks: it shows the remote and, for GitHub, whether the repository is
+**public**, where anyone could read the cards. Until you confirm, cards stay on the local
+branch. In the CLI `qb share sync` asks (or `--yes`); *stop sending* on the project page, or
+`qb share set --stop-sending`, withdraws the OK. The confirmation is kept on this machine only.
+
+Projects that are not git repositories (or with the rule `storage: folder`) keep the cards in
+`.quirebook/sessions/` and `.quirebook/machines/` in the code: commit and push them yourself.
+Cards written there by older versions are still read.
 
 **Team rules** live in `.quirebook/project.json` (versioned: the team decides them and can
 change them at any time; project page → *Team rules*, or `qb share set`):
@@ -317,26 +337,27 @@ change them at any time; project page → *Team rules*, or `qb share set`):
 | `share_policy` | `review` | `off`: nothing · `review`: only the sessions you publish, after seeing their card · `auto`: every session |
 | `show_costs` | off | cost and tokens on the cards and per person (`qb share set --costs on`) |
 | `allow_transcripts` | off | whole conversations on explicit request (not available yet) |
+| `storage` | `branch` | `branch`: git branch `quirebook`, synced by Quirebook · `folder`: `.quirebook/` in the code (`qb share set --storage folder`) |
 
 Each person can be **stricter for themselves**, never looser: *For me* on the project page or
 `qb share set --mine review|off|follow` (kept on this machine only).
 With `review`, the project page lists **Waiting for your review**: **Look and publish…** shows
 exactly the card that will be shared; *More → Share with the team…* does the same from a session.
 
-Quirebook then keeps, for each shared session of this machine, a card in `.quirebook/sessions/<id>.json`:
+Quirebook then keeps, for each shared session of this machine, a card `sessions/<id>.json`:
 title, author (git `user.name`, never the e-mail), machine, branch, status, goal, summary,
 outcome, open steps and questions, topics, files touched (relative to the project), and
 cost and tokens only if the team rules allow it. Never prompts, answers, personal notes or paths outside the project.
 Well-known secret formats that a summary might quote (API keys `sk-…`, GitHub tokens,
 AWS keys, JWTs, private keys, `password=…`) are replaced with `[redacted]` before writing.
 Cards written by others are treated as untrusted: only well-formed fields are shown.
-`.quirebook/machines/<id>.json` records where the project lives on each machine.
+`machines/<id>.json` records where the project lives on each machine.
 
-On another machine, after `git pull`, the project page shows **From other machines**:
+On another machine, after the sync, the project page shows **From other machines**:
 **↪ Continue here** (or `qb continue <id>`) opens a new session whose first message is
 that card (goal, outcome, open steps, files). **Who works on it** sums sessions, open
 steps (and cost, if allowed) per person. `qb private <id>` (or *More → Keep private*) keeps a session
-out: its card is removed. Quirebook writes the files; committing and pushing them stays with you.
+out: its card is removed.
 
 ## Remote access
 
@@ -454,6 +475,7 @@ quirebook/costs.py     costs, context weight, tips
 quirebook/claude_status.py  plan limits, activity and settings from Claude Code's local caches
 quirebook/board.py   the board: cards, proposals from the summaries, start, suggested moves
 quirebook/safe.py    untrusted input from other machines/people; secret scrubbing
+quirebook/gitsync.py the cards branch "quirebook": plumbing writes, fetch, push, status
 quirebook/projinit.py  project initialisation from templates (quirebook/templates/projects/)
 quirebook/handoff.py   context handoff to a new session
 quirebook/tree.py      session tree: forks, handoffs, subprocesses, subagents
