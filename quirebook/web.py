@@ -42,6 +42,7 @@ class NewIn(BaseModel):
     parent_id: str | None = None   # handoff: the session it restarts from
     close_parent: bool = False
     parent_remote: str | None = None   # handoff from a shared card (session on another machine)
+    work_item: str | None = None   # board card the session works on (it moves to "in progress")
 
 
 class SummaryIn(BaseModel):
@@ -112,6 +113,38 @@ class AssignIn(BaseModel):
 class ShareIn(BaseModel):
     root: str
     on: bool = True
+    policy: str | None = None      # review (default) | auto
+
+
+class TeamIn(BaseModel):
+    root: str
+    share_policy: str | None = None
+    show_costs: bool | None = None
+    allow_transcripts: bool | None = None
+    personal: str | None = None    # your own limit: "" = follow the project, else off|review|auto
+
+
+class PublishIn(BaseModel):
+    published: bool = True
+
+
+class CardIn(BaseModel):
+    title: str | None = None
+    notes: str | None = None
+    col: str = "backlog"
+    root: str | None = None
+    clear_root: bool = False
+
+
+class MoveIn(BaseModel):
+    col: str
+    before: str | None = None
+
+
+class ProposalIn(BaseModel):
+    session_id: str
+    key: str
+    col: str = "backlog"
 
 
 class RootIn(BaseModel):
@@ -165,6 +198,8 @@ def create_app(remote_mode: bool = False) -> FastAPI:
     app = FastAPI(title="Quirebook", lifespan=lifespan)
     idx = Index()
     state = tasks.State()
+    from . import board as _board
+    _board.init(state)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     def _host_ok(host_header: str | None) -> bool:
@@ -181,7 +216,7 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         return resp
 
     @app.middleware("http")
-    async def local_only(request: Request, call_next):
+    async def local_only(request: Request, call_next):     # (security_headers wraps this)
         # Blocks DNS rebinding: only accepts requests addressed to localhost
         # (or, with --remote, to the host names allowed in remote.json).
         if not _host_ok(request.headers.get("host")):
@@ -198,6 +233,20 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         if request.method not in ("GET", "HEAD", "OPTIONS") and "1" not in (request.headers.get("x-quirebook"), request.headers.get("x-cbs")):
             return JSONResponse({"detail": "request not allowed"}, status_code=403)
         return await call_next(request)
+
+    # Added after local_only, so it wraps it: its own refusals get the headers too.
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        h = resp.headers
+        h["X-Frame-Options"] = "DENY"                     # no clickjacking from other sites
+        h["Content-Security-Policy"] = ("frame-ancestors 'none'; base-uri 'none'; "
+                                        "object-src 'none'; form-action 'self'")
+        h["X-Content-Type-Options"] = "nosniff"
+        h["Referrer-Policy"] = "no-referrer"               # the sign-in link carries the key
+        if request.url.path.startswith("/api/") or request.url.path == "/login":
+            h["Cache-Control"] = "no-store"
+        return resp
 
     def get(ref: str):
         try:
@@ -737,6 +786,9 @@ def create_app(remote_mode: bool = False) -> FastAPI:
             ns.cwd = str(Path(ns.cwd).expanduser())
             if not Path(ns.cwd).is_dir():
                 raise FileNotFoundError(f"The folder {ns.cwd} does not exist")
+            if body.work_item:
+                from . import board
+                board.link(state, body.work_item, ns.session_id)
             if body.parent_remote:
                 state.add_link(ns.session_id, body.parent_remote, "handoff")
             if body.parent_id:
@@ -866,18 +918,161 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         _, groups, *_ = _project_root_or_404(root)
         local_ids = {s.session_id for s in groups[root]}
         private = state.private_ids()
-        return {"shared": knowledge.is_shared(root), "initialised": knowledge.project_meta(root) is not None,
+        initialised = knowledge.project_meta(root) is not None
+        settings = knowledge.team_settings(root) if initialised else dict(knowledge.TEAM_DEFAULTS)
+        team = knowledge.team(root)
+        if not settings["show_costs"]:
+            for r in team:
+                r.pop("cost_usd", None)
+        return {"shared": knowledge.is_shared(root), "initialised": initialised,
+                "settings": settings, "personal": knowledge.personal_policy(root),
+                "effective": knowledge.effective_policy(root),
                 "machine": knowledge.machine(), "machines": knowledge.machines(root),
-                "others": knowledge.other_cards(root, local_ids), "team": knowledge.team(root),
+                "others": knowledge.other_cards(root, local_ids), "team": team,
                 "cards": len(knowledge.cards(root)),
+                "published": [s.session_id for s in groups[root] if s.session_id in state.published_ids()],
+                "to_review": [{"session_id": s.session_id, "title": s.title, "last_ts": s.last_ts}
+                              for s in knowledge.to_review(root, groups[root], state)],
                 "private": [s.session_id for s in groups[root] if s.session_id in private]}
+
+    @app.post("/api/project/team")
+    def project_team(body: TeamIn):
+        from . import knowledge
+        _, groups, *_ = _project_root_or_404(body.root)
+        try:
+            settings = knowledge.set_team_settings(body.root, share_policy=body.share_policy,
+                                                   show_costs=body.show_costs,
+                                                   allow_transcripts=body.allow_transcripts)
+            if body.personal is not None:
+                knowledge.set_personal_policy(body.root, body.personal or None)
+        except ValueError as e:
+            raise HTTPException(409 if "not initialised" in str(e) else 400, str(e))
+        res = knowledge.sync_project(body.root, groups[body.root], state, state.all_links()) \
+            if knowledge.is_shared(body.root) else {}
+        return {"settings": settings, "personal": knowledge.personal_policy(body.root),
+                "effective": knowledge.effective_policy(body.root), **res}
+
+    def _root_of(s) -> str | None:
+        from . import projects
+        registered = [p["root"] for p in state.registered_projects()]
+        for root, ss in projects.group([s], registered, state.assigned()).items():
+            return root
+        return None
+
+    @app.get("/api/sessions/{ref}/card")
+    def session_card_preview(ref: str):
+        """Exactly what would be shared for this session (for the review before publishing)."""
+        from . import knowledge
+        s = get(ref)
+        root = _root_of(s)
+        if not root or knowledge.project_meta(root) is None:
+            raise HTTPException(409, "The session's project is not initialised: sharing needs `qb init`")
+        status, _ = tasks.effective_status(s, state.get(s.session_id))
+        open_items = [i for i in tasks.items(s, state.done_keys(s.session_id)) if not i["done"]]
+        c = knowledge.card(s, root, status, open_items)
+        if not knowledge.team_settings(root)["show_costs"]:
+            c.pop("cost_usd", None); c.pop("tokens", None)
+        return {"root": root, "policy": knowledge.effective_policy(root), "card": c,
+                "published": s.session_id in state.published_ids(),
+                "private": s.session_id in state.private_ids()}
+
+    @app.post("/api/sessions/{ref}/publish")
+    def session_publish(ref: str, body: PublishIn):
+        from . import knowledge
+        s = get(ref)
+        root = _root_of(s)
+        if not root or knowledge.project_meta(root) is None:
+            raise HTTPException(409, "The session's project is not initialised: sharing needs `qb init`")
+        if body.published and knowledge.effective_policy(root) == "off":
+            raise HTTPException(409, "Sharing is off for this project")
+        if body.published and not s.ai_summary:
+            raise HTTPException(409, "Summarise the session first: the card is made from its summary")
+        state.set_published(s.session_id, body.published)
+        _, groups, *_ = _project_data()
+        res = knowledge.sync_project(root, groups.get(root, [s]), state, state.all_links())
+        return {"published": body.published, **res}
+
+    # --- board --------------------------------------------------------------------------------
+    def _board_data():
+        from . import board, projects
+        idx.refresh()
+        ss = idx.all()
+        registered = [p["root"] for p in state.registered_projects()]
+        root_of = {s.session_id: root for root, group in projects.group(ss, registered, state.assigned()).items()
+                   for s in group}
+        return board, ss, root_of
+
+    @app.get("/api/board")
+    def board_view(all_done: bool = False):
+        board, ss, root_of = _board_data()
+        live = trash.live_session_ids()
+        live |= {s.session_id for s in ss if actions.is_probably_live(s, live)}
+        v = board.view(ss, state, live, root_of, None if all_done else board.DONE_VISIBLE_DAYS)
+        from .archive import settings
+        v["wip_limit"] = settings().get("wip_limit", 3)
+        v["projects"] = sorted({r for r in root_of.values() if r})
+        return v
+
+    def _board_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/board/cards")
+    def board_add(body: CardIn):
+        from . import board
+        return _board_call(board.add, state, body.title or "", body.col, body.root or None, body.notes)
+
+    @app.post("/api/board/cards/{item_id}")
+    def board_update(item_id: str, body: CardIn):
+        from . import board
+        return _board_call(board.update, state, item_id, body.title, body.notes,
+                           body.root or None, body.clear_root)
+
+    @app.post("/api/board/cards/{item_id}/move")
+    def board_move(item_id: str, body: MoveIn):
+        from . import board
+        return _board_call(board.move, state, item_id, body.col, body.before)
+
+    @app.post("/api/board/cards/{item_id}/delete")
+    def board_delete(item_id: str):
+        from . import board
+        _board_call(board.remove, state, item_id)
+        return {"deleted": item_id}
+
+    @app.post("/api/board/proposals/accept")
+    def board_accept(body: ProposalIn):
+        board, ss, root_of = _board_data()
+        s = get(body.session_id)
+        return _board_call(board.accept, state, s, body.key, root_of.get(s.session_id), body.col)
+
+    @app.post("/api/board/proposals/dismiss")
+    def board_dismiss(body: ProposalIn):
+        from . import board
+        board.dismiss(state, get(body.session_id).session_id, body.key)
+        return {"dismissed": body.key}
+
+    @app.get("/api/board/cards/{item_id}/start")
+    def board_start(item_id: str):
+        """What to start a session on the card with (shown in the new-session dialog first)."""
+        board, ss, root_of = _board_data()
+        it = _board_call(board.get, state, item_id)
+        by_id = {s.session_id: s for s in ss}
+        linked = [by_id[x] for x in board.links(state).get(it["id"], []) if x in by_id]
+        source = by_id.get(it["source_session"]) if it["source_session"] else None
+        cwd = it["root"] or (source.cwd if source else None) or (linked[-1].cwd if linked else None)
+        return {"work_item": it["id"], "cwd": cwd or "", "name": it["title"][:80],
+                "prompt": board.start_prompt(it, linked, source, state)}
 
     @app.post("/api/project/share")
     def project_share(body: ShareIn):
         from . import knowledge
         _, groups, *_ = _project_root_or_404(body.root)
         try:
-            knowledge.set_shared(body.root, body.on)
+            knowledge.set_shared(body.root, body.on, body.policy)
         except ValueError as e:
             raise HTTPException(409, str(e))
         res = knowledge.sync_project(body.root, groups[body.root], state, state.all_links()) if body.on else {}
@@ -970,7 +1165,8 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         return {"dirs": [str(d) for d in projinit.team_template_dirs()]}
 
     @app.post("/api/team-templates")
-    def set_team_templates(body: DirsIn):
+    def set_team_templates(body: DirsIn, request: Request):
+        _local_only(request)            # like the other settings: only from this machine
         from . import projinit
         try:
             return {"dirs": projinit.set_team_template_dirs(body.dirs)}

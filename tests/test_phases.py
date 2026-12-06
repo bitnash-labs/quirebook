@@ -76,12 +76,17 @@ def test_share_writes_cards_without_transcripts(env, idx):
     st = State()
     with pytest.raises(ValueError):
         knowledge.set_shared(env.proj_b, True)     # not initialised: no stable id
-    knowledge.set_shared(env.proj_a, True)
+    knowledge.set_shared(env.proj_a, True)         # default policy: review
+    assert knowledge.sync_project(str(env.proj_a), [s], st, [])["written"] == []   # nothing published
+    assert [x.session_id for x in knowledge.to_review(env.proj_a, [s], st)] == [SID_A]
+    st.set_published(SID_A)
     res = knowledge.sync_project(str(env.proj_a), [s], st, [])
     assert res["written"] == [SID_A]
     card = json.loads((env.proj_a / ".quirebook" / "sessions" / f"{SID_A}.json").read_text())
     assert card["goal"] == "Login" and card["open_steps"] == ["test e2e"]
     assert card["files"] == ["auth.py"]            # relative to the project
+    assert "cost_usd" not in card and "tokens" not in card     # costs hidden by default
+    assert knowledge.to_review(env.proj_a, [s], st) == []
     text = json.dumps(card)
     assert "Fix the login" not in text             # no prompts
     assert str(env.tmp) not in text                # no absolute paths
@@ -117,7 +122,8 @@ def test_share_api_and_card_handoff(env):
     _init(env, env.proj_a)
     with TestClient(create_app(), base_url="http://127.0.0.1:8765") as c:
         root = str(env.proj_a)
-        assert c.post("/api/project/share", json={"root": root, "on": True}, headers=H).status_code == 200
+        assert c.post("/api/project/share", json={"root": root, "on": True, "policy": "auto"},
+                      headers=H).status_code == 200
         assert (env.proj_a / ".quirebook" / "sessions" / f"{SID_A}.json").exists()
         k = c.get("/api/project/knowledge", params={"root": root}).json()
         assert k["shared"] and k["cards"] == 1 and k["others"] == []
@@ -170,12 +176,16 @@ def test_remote_overview_uses_key(env, monkeypatch):
     def fake_fetch(r, path, timeout=8.0):
         seen.append((r["key"], path))
         return {"/api/machine": {"name": "office"},
-                "/api/sessions": [{"session_id": "x1", "title": "T", "live": True}],
-                "/api/tasks": {"pending": [{"session_id": "x1", "title": "T", "status": "blocked",
-                                            "open_items": 2}]}}[path]
+                "/api/sessions": [{"session_id": "a1b2c3d4-0000", "title": "T", "live": True},
+                                  {"session_id": 'x" onmouseover="alert(1)', "title": "evil", "live": True}],
+                "/api/tasks": {"pending": [{"session_id": "a1b2c3d4-0000", "title": "T", "status": "blocked",
+                                            "open_items": 2},
+                                           {"session_id": "a1b2c3d4-0001", "status": "<img src=x>"}]}}[path]
     monkeypatch.setattr(remote, "fetch", fake_fetch)
     o = remote.overview(remote.get_remote("office"))
-    assert o["ok"] and o["live"][0]["session_id"] == "x1" and o["pending"][0]["open_items"] == 2
+    assert o["ok"] and o["live"][0]["session_id"] == "a1b2c3d4-0000" and o["pending"][0]["open_items"] == 2
+    assert len(o["live"]) == 1                          # the malformed id is dropped
+    assert o["pending"][1]["status"] is None            # unknown statuses never reach the page
     assert all(k == "k1" for k, _ in seen)
     assert remote.remotes()[0]["url"] == "https://office.example:8765"
     with pytest.raises(ValueError):

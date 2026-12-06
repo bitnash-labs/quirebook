@@ -81,24 +81,47 @@ def cmd_share(args):
     idx, state = c.load(args), State()
     groups = _groups(idx, state)
     root = _root_of(args.project, groups)
-    if args.action in ("on", "off"):
-        knowledge.set_shared(root, args.action == "on")
-        print(f"Sharing {'ON' if args.action == 'on' else 'OFF'} for {root}")
-        if args.action == "off":
-            print("The cards already in .quirebook/sessions stay: delete them by hand if you want.")
-            return
+    try:
+        if args.action in ("on", "off"):
+            knowledge.set_shared(root, args.action == "on", args.policy)
+            print(f"Sharing {'ON (' + knowledge.team_settings(root)['share_policy'] + ')' if args.action == 'on' else 'OFF'} for {root}")
+            if args.action == "off":
+                print("The cards already in .quirebook/sessions stay: delete them by hand if you want.")
+                return
+        if args.action == "set":
+            onoff = lambda v: None if v is None else v == "on"
+            knowledge.set_team_settings(root, share_policy=args.policy, show_costs=onoff(args.costs),
+                                        allow_transcripts=onoff(args.transcripts))
+            if args.mine:
+                knowledge.set_personal_policy(root, None if args.mine == "follow" else args.mine)
+            args.action = "status"
+    except ValueError as e:
+        sys.exit(str(e))
     if args.action in ("on", "sync"):
         if not knowledge.is_shared(root):
             sys.exit(f"Sharing is off for {root}: qb share on {root}")
         res = knowledge.sync_project(root, groups.get(root, []), state, state.all_links())
-        print(f"Cards written: {len(res['written'])}, removed (private): {len(res['removed'])}")
+        print(f"Cards written: {len(res['written'])}, removed: {len(res['removed'])}")
+        if knowledge.effective_policy(root) == "review":
+            n = len(knowledge.to_review(root, groups.get(root, []), state))
+            if n:
+                print(f"{n} session(s) waiting for your review: qb share status, then qb publish <id>")
         print(f"Next: git -C {root} add .quirebook && git -C {root} commit -m 'Quirebook: session cards'")
         return
     # status
     me = knowledge.machine()
     print(f"Project:  {root}")
-    print(f"Sharing:  {'on' if knowledge.is_shared(root) else 'off'}   "
-          f"(this machine: {me['name']}, {me['id'][:8]})")
+    t = knowledge.team_settings(root)
+    mine = knowledge.personal_policy(root)
+    print(f"Sharing:  {knowledge.effective_policy(root)}   (project rule: {t['share_policy']}"
+          f"{', your limit: ' + mine if mine else ''}; this machine: {me['name']}, {me['id'][:8]})")
+    print(f"Costs on cards: {'visible' if t['show_costs'] else 'hidden'} · "
+          f"whole conversations: {'allowed' if t['allow_transcripts'] else 'never'}")
+    waiting = knowledge.to_review(root, groups.get(root, []), state)
+    if waiting:
+        print(f"\nWaiting for your review ({len(waiting)}): see the card with `qb publish <id> --preview`")
+        for s in waiting[: args.limit]:
+            print(f"  {s.session_id[:8]}  {c.fmt_ts(s.last_ts)}  {c.clip(s.title, 60)}")
     ms = knowledge.machines(root)
     if ms:
         print("Machines:")
@@ -114,6 +137,118 @@ def cmd_share(args):
                   f"{(x.get('machine') or {}).get('name', '?'):12} {x.get('author') or '':12} "
                   f"{x.get('status') or '':12} {c.clip(x.get('title') or '', 50)}")
         print("\nContinue one here: qb continue <id>")
+
+
+def cmd_publish(args):
+    """Review policy: share these sessions' cards (after looking at them with --preview)."""
+    from . import knowledge
+    from .tasks import State, effective_status, items
+    c = _cli()
+    idx, state = c.load(args), State()
+    groups = _groups(idx, state)
+    root_of = {s.session_id: r for r, ss in groups.items() for s in ss}
+    for ref in args.sessions:
+        s = c.get(idx, ref)
+        root = root_of.get(s.session_id)
+        if not root or knowledge.project_meta(root) is None:
+            sys.exit(f"{s.session_id[:8]}: its project is not initialised (qb init)")
+        if args.preview:
+            status, _ = effective_status(s, state.get(s.session_id))
+            card = knowledge.card(s, root, status, [i for i in items(s, state.done_keys(s.session_id)) if not i["done"]])
+            if not knowledge.team_settings(root)["show_costs"]:
+                card.pop("cost_usd", None); card.pop("tokens", None)
+            import json
+            print(json.dumps(card, indent=2, ensure_ascii=False))
+            continue
+        if not args.undo and not s.ai_summary:
+            sys.exit(f"{s.session_id[:8]}: summarise it first (qb summarize {s.session_id[:8]})")
+        if not args.undo and knowledge.effective_policy(root) == "off":
+            sys.exit(f"Sharing is off for {root}")
+        state.set_published(s.session_id, not args.undo)
+        res = knowledge.sync_project(root, groups.get(root, []), state, state.all_links())
+        print(f"{s.session_id[:8]}  {'unpublished' if args.undo else 'published'}"
+              f"  (cards written {len(res['written'])}, removed {len(res['removed'])})")
+    if not args.preview:
+        print("Then commit and push .quirebook/ with git.")
+
+
+# --- board -------------------------------------------------------------------------------
+
+def cmd_board(args):
+    from . import actions, board
+    from .tasks import State
+    c = _cli()
+    idx, state = c.load(args), State()
+    board.init(state)
+    groups = _groups(idx, state)
+    root_of = {s.session_id: r for r, ss in groups.items() for s in ss}
+    try:
+        if args.action == "add":
+            root = _root_of(args.project, groups) if args.project else None
+            it = board.add(state, " ".join(args.args), col=args.col or "backlog", root=root)
+            print(f"{it['id'][:6]}  added to {board.COLUMN_LABELS[it['col']]}")
+            return
+        if args.action in ("mv", "move"):
+            ref, col = args.args[0], args.args[1]
+            it = board.move(state, ref, col)
+            print(f"{it['id'][:6]}  → {board.COLUMN_LABELS[it['col']]}")
+            return
+        if args.action == "rm":
+            board.remove(state, args.args[0])
+            print("removed")
+            return
+        if args.action == "accept":
+            sref, n = args.args[0], int(args.args[1])
+            s = c.get(idx, sref)
+            steps = [p for p in board.proposals([s], state, root_of)]
+            if not 1 <= n <= len(steps):
+                sys.exit(f"Proposal {n} not found: qb board proposals")
+            it = board.accept(state, s, steps[n - 1]["key"], root_of.get(s.session_id), col=args.col or "backlog")
+            print(f"{it['id'][:6]}  added to {board.COLUMN_LABELS[it['col']]}: {it['title']}")
+            return
+        if args.action == "start":
+            it = board.get(state, args.args[0])
+            all_ = {s.session_id: s for s in idx.all()}
+            linked = [all_[x] for x in board.links(state).get(it["id"], []) if x in all_]
+            source = all_.get(it["source_session"]) if it["source_session"] else None
+            cwd = it["root"] or (source.cwd if source else None) or (linked[-1].cwd if linked else None) or "."
+            ns = actions.NewSession(cwd=cwd, name=it["title"][:80],
+                                    prompt=board.start_prompt(it, linked, source, state))
+            if args.dry_run:
+                print(ns.shell_command())
+                return
+            board.link(state, it["id"], ns.session_id)
+            actions.start_session(ns, "interactive")
+            return
+    except (LookupError, ValueError, IndexError) as e:
+        sys.exit(str(e) if not isinstance(e, IndexError) else "Missing arguments: see qb board -h")
+    live = {s.session_id for s in idx.all() if actions.is_probably_live(s)}
+    v = board.view(idx.all(), state, live, root_of)
+    if args.action == "proposals":
+        by_session = {}
+        for p in v["proposals"]:
+            by_session.setdefault(p["session_id"], []).append(p)
+        for sid, ps in by_session.items():
+            print(f"{sid[:8]}  {c.clip(ps[0]['session_title'], 60)}")
+            for i, p in enumerate(ps, 1):
+                print(f"   {i}. {p['text']}")
+        print("\nAccept one: qb board accept <session> <n> [--col todo]" if v["proposals"] else "No proposals")
+        return
+    for col in v["columns"]:
+        if not col["cards"] and col["key"] in ("blocked",):
+            continue
+        print(f"── {col['label']} ({len(col['cards'])})")
+        for it in col["cards"]:
+            extra = []
+            if it["project"]:
+                extra.append(it["project"])
+            if it["live"]:
+                extra.append("● live")
+            if it["suggest"]:
+                extra.append(f"→ {board.COLUMN_LABELS[it['suggest']['col']]}? ({it['suggest']['reason']})")
+            print(f"   {it['id'][:6]}  {c.clip(it['title'], 60)}" + (f"   [{' · '.join(extra)}]" if extra else ""))
+    if v["proposals"]:
+        print(f"\n{len(v['proposals'])} proposals from your sessions: qb board proposals")
 
 
 def cmd_private(args):
@@ -272,11 +407,32 @@ def register(sub) -> None:
     sp.add_argument("-n", "--limit", type=int, default=30)
     sp.set_defaults(func=cmd_tree)
 
-    sp = sub.add_parser("share", help="share session cards (no transcripts) in the project's .quirebook/")
-    sp.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "sync"])
+    sp = sub.add_parser("share", help="team sharing of session cards (no transcripts) in the project's .quirebook/")
+    sp.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "sync", "set"])
     sp.add_argument("project", nargs="?", help="project folder or name (default: current folder)")
+    sp.add_argument("--policy", choices=["off", "review", "auto"],
+                    help="project rule: review = only what you publish (default), auto = every session")
+    sp.add_argument("--costs", choices=["on", "off"], help="show cost and tokens on the cards (set)")
+    sp.add_argument("--transcripts", choices=["on", "off"], help="allow sharing whole conversations (set)")
+    sp.add_argument("--mine", choices=["follow", "off", "review", "auto"],
+                    help="your own limit for this project (stricter than the rule, never looser)")
     sp.add_argument("-n", "--limit", type=int, default=30)
     sp.set_defaults(func=cmd_share)
+
+    sp = sub.add_parser("publish", help="share these sessions' cards with the team (review policy)")
+    sp.add_argument("sessions", nargs="+")
+    sp.add_argument("--preview", action="store_true", help="only show the card that would be shared")
+    sp.add_argument("--undo", action="store_true", help="stop sharing them (the card is removed)")
+    sp.set_defaults(func=cmd_publish)
+
+    sp = sub.add_parser("board", help="the board: cards in columns, fed by your sessions")
+    sp.add_argument("action", nargs="?", default="ls",
+                    choices=["ls", "proposals", "accept", "add", "mv", "move", "rm", "start"])
+    sp.add_argument("args", nargs="*", help="add TITLE… | mv CARD COLUMN | rm CARD | accept SESSION N | start CARD")
+    sp.add_argument("-p", "--project", help="project of a new card")
+    sp.add_argument("-c", "--col", choices=["backlog", "todo", "doing", "blocked", "done"])
+    sp.add_argument("--dry-run", action="store_true", help="start: only print the command")
+    sp.set_defaults(func=cmd_board)
 
     sp = sub.add_parser("private", help="never share these sessions (--undo to share them again)")
     sp.add_argument("sessions", nargs="+")

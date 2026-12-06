@@ -27,6 +27,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import __version__ as QUIREBOOK_VERSION
+from . import safe
 from .parser import SessionSummary
 from .paths import data_dir
 
@@ -88,19 +89,106 @@ def project_meta(root: str | Path) -> dict | None:
         return None
 
 
-def is_shared(root: str | Path) -> bool:
-    return bool((project_meta(root) or {}).get("share"))
+# Team rules, versioned with the project in .quirebook/project.json under "team": the team
+# decides them and can change them at any time. Each person can be stricter for themselves
+# (personal setting, never shared), never looser.
+#   share_policy       off: nothing is shared · review: only the sessions you publish, after
+#                      seeing the card · auto: every session (as before policies existed)
+#   show_costs         cost and tokens on the cards and per person
+#   allow_transcripts  whole conversations may be shared on explicit request (not available yet)
+POLICIES = ("off", "review", "auto")
+TEAM_DEFAULTS = {"share_policy": "review", "show_costs": False, "allow_transcripts": False}
 
 
-def set_shared(root: str | Path, on: bool) -> dict:
-    """Turns sharing on/off. The project must be initialised (qb init) to have an id."""
+def _write_meta(root: str | Path, meta: dict) -> None:
+    _project_json(root).write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
+
+
+def _require_meta(root: str | Path) -> dict:
     meta = project_meta(root)
     if meta is None:
         raise ValueError(f"{root} is not initialised: run `qb init {root}` first "
                          "(it gives the project a stable id)")
-    meta["share"] = bool(on)
-    _project_json(root).write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
     return meta
+
+
+def team_settings(root: str | Path) -> dict:
+    meta = project_meta(root) or {}
+    team = meta.get("team") if isinstance(meta.get("team"), dict) else {}
+    out = dict(TEAM_DEFAULTS)
+    if "share_policy" not in team:
+        # before policies existed: "share": true meant every session, absent meant nothing yet
+        out["share_policy"] = "auto" if meta.get("share") else ("review" if "share" not in meta else "off")
+    for k, v in team.items():
+        if k == "share_policy" and v in POLICIES or k in ("show_costs", "allow_transcripts") and isinstance(v, bool):
+            out[k] = v
+    return out
+
+
+def set_team_settings(root: str | Path, **changes) -> dict:
+    meta = _require_meta(root)
+    team = dict(team_settings(root))
+    for k, v in changes.items():
+        if v is None:
+            continue
+        if k == "share_policy":
+            if v not in POLICIES:
+                raise ValueError(f"share_policy must be one of {', '.join(POLICIES)}")
+        elif k in ("show_costs", "allow_transcripts"):
+            v = bool(v)
+        else:
+            raise ValueError(f"Unknown team setting '{k}'")
+        team[k] = v
+    meta["team"] = team
+    meta.pop("share", None)                       # replaced by team.share_policy
+    _write_meta(root, meta)
+    return team
+
+
+def _personal() -> dict:
+    from .archive import settings
+    p = settings().get("share_personal")
+    return p if isinstance(p, dict) else {}
+
+
+def personal_policy(root: str | Path) -> str | None:
+    """Your own limit for this project (None = follow the project's rule)."""
+    v = _personal().get(str(root))
+    return v if v in POLICIES else None
+
+
+def set_personal_policy(root: str | Path, policy: str | None) -> None:
+    from .archive import _settings_path, settings
+    if policy is not None and policy not in POLICIES:
+        raise ValueError(f"policy must be one of {', '.join(POLICIES)}")
+    s = settings()
+    p = s.get("share_personal") if isinstance(s.get("share_personal"), dict) else {}
+    if policy is None:
+        p.pop(str(root), None)
+    else:
+        p[str(root)] = policy
+    s["share_personal"] = p
+    _settings_path().write_text(json.dumps(s, indent=2))
+
+
+def effective_policy(root: str | Path) -> str:
+    """The stricter of the project's rule and your own."""
+    if project_meta(root) is None:
+        return "off"
+    team = team_settings(root)["share_policy"]
+    mine = personal_policy(root)
+    return min(team, mine, key=POLICIES.index) if mine else team
+
+
+def is_shared(root: str | Path) -> bool:
+    """Something of this machine may be shared from this project."""
+    return effective_policy(root) != "off"
+
+
+def set_shared(root: str | Path, on: bool, policy: str | None = None) -> dict:
+    """on: the given policy (default review); off: nothing is shared."""
+    _require_meta(root)
+    return set_team_settings(root, share_policy=(policy or "review") if on else "off")
 
 
 # --- cards -----------------------------------------------------------------------------------
@@ -118,7 +206,7 @@ def card(s: SessionSummary, root: str, status: str | None, open_items: list[dict
     sm = s.ai_summary or {}
     files = sorted({r for r in (_rel(f, root) for f in s.files_edited) if r})
     m = machine()
-    return {
+    return safe.scrub({                   # well-known secret formats never leave the machine
         "v": CARD_VERSION,
         "session_id": s.session_id,
         "title": s.title if (s.custom_title or s.ai_title) else (sm.get("title") or s.title),
@@ -137,7 +225,7 @@ def card(s: SessionSummary, root: str, status: str | None, open_items: list[dict
         "open_questions": [i["text"] for i in open_items if i["kind"] == "question"],
         "files": files[:200],
         "parent": parent,                 # {"session_id", "kind"}: fork/handoff lineage
-    }
+    })
 
 
 def _same(a: dict, b: dict) -> bool:
@@ -196,6 +284,9 @@ def sync_project(root: str, sessions: list[SessionSummary], state, links: list[d
     """Writes/updates the cards of this machine's sessions of the project."""
     from .tasks import effective_status, items
     private = state.private_ids()
+    policy = effective_policy(root)
+    published = state.published_ids()
+    show_costs = team_settings(root)["show_costs"]
     parents = {}
     for l in links or []:
         parents[l["child_id"]] = {"session_id": l["parent_id"], "kind": l["kind"]}
@@ -203,7 +294,8 @@ def sync_project(root: str, sessions: list[SessionSummary], state, links: list[d
     for s in sessions:
         if s.n_prompts == 0 or s.archive_state == "archive_only":
             continue
-        if s.session_id in private:
+        if s.session_id in private or (policy == "review" and s.session_id not in published) \
+                or policy == "off":
             if remove_card(root, s.session_id):
                 removed.append(s.session_id)
             continue
@@ -212,10 +304,23 @@ def sync_project(root: str, sessions: list[SessionSummary], state, links: list[d
         parent = parents.get(s.session_id)
         if not parent and s.forked_from:
             parent = {"session_id": s.forked_from[-1], "kind": "fork"}
-        if write_card(root, card(s, root, status, open_items, parent)):
+        c = card(s, root, status, open_items, parent)
+        if not show_costs:
+            c.pop("cost_usd", None); c.pop("tokens", None)
+        if write_card(root, c):
             written.append(s.session_id)
-    touch_machine(root)
+    if written or (sessions_dir(root).is_dir() and any(sessions_dir(root).glob("*.json"))):
+        touch_machine(root)               # only once something of ours is shared
     return {"written": written, "removed": removed}
+
+
+def to_review(root: str | Path, sessions: list[SessionSummary], state) -> list[SessionSummary]:
+    """With the review policy: sessions with a summary not yet published nor kept private."""
+    if effective_policy(root) != "review":
+        return []
+    done = state.published_ids() | state.private_ids()
+    return [s for s in sessions if s.ai_summary and s.n_prompts and s.session_id not in done
+            and s.archive_state != "archive_only"]
 
 
 def auto_sync(groups: dict[str, list[SessionSummary]], state, links: list[dict]) -> dict:
@@ -241,10 +346,10 @@ def cards(root: str | Path) -> list[dict]:
         return out
     for p in d.glob("*.json"):
         try:
-            c = json.loads(p.read_text())
+            c = safe.card(json.loads(p.read_text()))    # written by anyone with repo access
         except (OSError, ValueError):
             continue
-        if isinstance(c, dict) and c.get("session_id"):
+        if c:
             out.append(c)
     out.sort(key=lambda c: c.get("last_ts") or "", reverse=True)
     return out
@@ -256,8 +361,10 @@ def machines(root: str | Path) -> list[dict]:
     me = machine()["id"]
     for p in sorted(d.glob("*.json")) if d.is_dir() else []:
         try:
-            m = json.loads(p.read_text())
+            m = safe.machine_entry(json.loads(p.read_text()))
         except (OSError, ValueError):
+            continue
+        if not m:
             continue
         m["this"] = m.get("id") == me
         out.append(m)

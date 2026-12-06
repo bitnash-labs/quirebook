@@ -47,13 +47,24 @@ def _own_dir(base) -> Path:
     old = next((Path(base) / n for n in OLD_NAMES if (Path(base) / n).is_dir()), None)
     if not new.exists() and old is not None:
         if _old_server_running():
-            return old
+            return _private(old)
         try:
             old.rename(new)
         except OSError:
-            return old
-    new.mkdir(parents=True, exist_ok=True)
-    return new
+            return _private(old)
+    new.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return _private(new)
+
+
+def _private(d: Path) -> Path:
+    """Only the owner can enter: the archive holds full copies of conversations, which
+    Claude Code itself keeps readable only by you."""
+    try:
+        if d.stat().st_mode & 0o077:
+            d.chmod(0o700)
+    except OSError:
+        pass
+    return d
 
 
 def projects_dir() -> Path:

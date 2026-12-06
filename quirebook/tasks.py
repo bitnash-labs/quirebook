@@ -85,6 +85,11 @@ class State:
                 session_id TEXT PRIMARY KEY,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS published_sessions (
+                -- Sessions you chose to share with the team (review policy)
+                session_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS item_done (
                 session_id TEXT NOT NULL,
                 item_key TEXT NOT NULL,
@@ -161,6 +166,20 @@ class State:
         else:
             self.db.execute("DELETE FROM private_sessions WHERE session_id = ?", (session_id,))
         self.db.commit()
+
+    @_locked
+    def set_published(self, session_id: str, published: bool = True) -> None:
+        if published:
+            self.db.execute("INSERT OR IGNORE INTO published_sessions (session_id, created_at) VALUES (?, ?)",
+                            (session_id, _now()))
+            self.db.execute("DELETE FROM private_sessions WHERE session_id = ?", (session_id,))
+        else:
+            self.db.execute("DELETE FROM published_sessions WHERE session_id = ?", (session_id,))
+        self.db.commit()
+
+    @_locked
+    def published_ids(self) -> set[str]:
+        return {r[0] for r in self.db.execute("SELECT session_id FROM published_sessions")}
 
     @_locked
     def private_ids(self) -> set[str]:

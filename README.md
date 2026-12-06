@@ -60,7 +60,9 @@ To have `qb` available everywhere: `uv tool install --editable .`
 | `qb rm <id> [-v]` | move the session to the trash (with warnings and confirmation) |
 | `qb rm --empty` / `--older-than 60 [-p project]` | bulk cleanup (skips those with warnings) |
 | `qb trash ls` / `restore <id>` / `purge [<id>] [--older-than N]` | trash management |
-| `qb share [status\|on\|off\|sync] [project]` | share session cards (no transcripts) in the project's `.quirebook/` |
+| `qb share [status\|on\|off\|sync\|set] [project]` | team sharing of session cards (no transcripts) in the project's `.quirebook/`; `set --policy --costs --transcripts --mine` |
+| `qb publish <id> [--preview] [--undo]` | review rule: share (or stop sharing) a session's card after seeing it |
+| `qb board [ls\|proposals\|accept\|add\|mv\|rm\|start]` | the board: cards fed by your sessions |
 | `qb private <id>… [--undo]` | never share these sessions |
 | `qb continue <id> [project]` | continue here a session from another machine (from its card) |
 | `qb team [project]` / `qb team --templates DIR…` | who works on the project / shared template folders |
@@ -92,7 +94,7 @@ The page refreshes itself every 30 seconds.
 
 Keyboard: **Ctrl+K** goes to anything (sessions, also by their prompts; projects; pages;
 actions), `/` searches sessions, `n` new session, `g` then a letter changes page
-(`g h` Today, `g s` Sessions, `g t` Tree, `g p` Pending, `g o` Projects, `g c` Costs,
+(`g h` Today, `g s` Sessions, `g t` Tree, `g b` Board, `g o` Projects, `g c` Costs,
 `g r` Tidy up, `g m` Machines, `g u` Usage, `g a` Archive, `g x` Trash), `?` shows the list.
 
 *More → Open here with Remote Control* resumes the session in the browser and also makes it
@@ -115,7 +117,15 @@ It is the real Claude Code, with slash commands, permissions, `/rewind`. The sam
 - Security: the browser cannot request arbitrary commands, only `claude` on Quirebook sessions.
   The WebSocket only accepts the Quirebook page (Origin check) with a token generated at
   each start; all requests that change anything require the `X-Quirebook` header, which
-  another site cannot send.
+  another site cannot send. Pages cannot be framed by other sites (`X-Frame-Options`,
+  `frame-ancestors 'none'`), and API answers are not cached.
+- Data from outside this machine (session cards in `.quirebook/`, other machines'
+  overviews) is reduced to well-formed fields before reaching the page: ids and statuses
+  only in their expected form, the rest as plain text.
+- Quirebook's own folders (`~/.local/share/quirebook`, …) are readable only by you, like
+  Claude Code's transcripts.
+- Without `--remote`, anyone who can open connections on this machine (other local users
+  included) can use the UI: on a shared server, prefer `--remote` and an SSH tunnel.
 
 ### External terminal
 
@@ -158,10 +168,30 @@ next steps, open questions, topics.
   `--model sonnet` or `QUIREBOOK_SUMMARY_MODEL`. Language: `QUIREBOOK_SUMMARY_LANG` (default English).
 - Summaries live in the `summaries` table of the index: session files are not touched.
 
-## Pending tasks
+## Board
 
-`qb todo` (and the **Pending** view of the web UI) shows the sessions whose summary
-says *in corso* or *bloccata* (blocked ones first), with next steps to tick off,
+The **Board** (`qb board`) is your work as cards in five columns: *Backlog*, *To do*,
+*In progress*, *Blocked*, *Done*. Sessions are the log of how work was done; cards are the
+work itself. Only you see this board (sharing it with the team comes later).
+
+- **Proposals**: the open next steps of your summaries (sessions in progress or blocked) are
+  offered as cards: **+ Backlog**, **+ To do**, or **✕** if it is not a task (`qb board proposals`,
+  `qb board accept <session> <n>`). Nothing becomes a card by itself.
+- **+ New card** (`qb board add "title" -p project`), drag a card to another column
+  (`qb board mv <card> <column>`), click it to edit title, notes, project or delete it.
+- **▶ Start** (`qb board start <card>`) opens Claude on the card: the first message holds the
+  task, its notes and the context of the previous session on it (goal, outcome, open steps,
+  path of the transcript). You see and can edit it first. The card goes *In progress* and the
+  session is linked to it: the card shows **●** while it is open, its sessions and their cost.
+- **Suggested moves**: when the summary of the card's last session says *completed* or
+  *blocked*, or the step it came from is ticked off, the card proposes **→ Done?** /
+  **→ Blocked?** with the reason. It never moves by itself.
+- **Work in progress limit**: *In progress* shows `n / 3` and warns above it
+  (`"wip_limit"` in Quirebook's `settings.json`).
+- Done cards older than 14 days are hidden (a link shows them).
+
+The **By session** tab is the previous pending view: `qb todo` shows the sessions whose
+summary says *in progress* or *blocked* (blocked ones first), with next steps to tick off,
 open questions and a personal note. Sessions without an up-to-date summary do not
 appear: the UI has a button to summarise them all.
 
@@ -273,20 +303,39 @@ Sharing is about **knowledge, never transcripts** (they contain secrets and pers
 For an initialised project (`qb init`, which gives it a stable id in `.quirebook/project.json`):
 
 ```bash
-qb share on            # in the project folder
+qb share on            # in the project folder (rule: review)
+qb share status        # what is waiting for your review
+qb publish <id> --preview && qb publish <id>
 git add .quirebook && git commit -m "qb: session cards" && git push
 ```
 
-Quirebook then keeps, for each session of this machine, a card in `.quirebook/sessions/<id>.json`:
+**Team rules** live in `.quirebook/project.json` (versioned: the team decides them and can
+change them at any time; project page → *Team rules*, or `qb share set`):
+
+| Rule | Default | |
+|---|---|---|
+| `share_policy` | `review` | `off`: nothing · `review`: only the sessions you publish, after seeing their card · `auto`: every session |
+| `show_costs` | off | cost and tokens on the cards and per person (`qb share set --costs on`) |
+| `allow_transcripts` | off | whole conversations on explicit request (not available yet) |
+
+Each person can be **stricter for themselves**, never looser: *For me* on the project page or
+`qb share set --mine review|off|follow` (kept on this machine only).
+With `review`, the project page lists **Waiting for your review**: **Look and publish…** shows
+exactly the card that will be shared; *More → Share with the team…* does the same from a session.
+
+Quirebook then keeps, for each shared session of this machine, a card in `.quirebook/sessions/<id>.json`:
 title, author (git `user.name`, never the e-mail), machine, branch, status, goal, summary,
-outcome, open steps and questions, topics, files touched (relative to the project), cost
-and tokens. Never prompts, answers, personal notes or paths outside the project.
+outcome, open steps and questions, topics, files touched (relative to the project), and
+cost and tokens only if the team rules allow it. Never prompts, answers, personal notes or paths outside the project.
+Well-known secret formats that a summary might quote (API keys `sk-…`, GitHub tokens,
+AWS keys, JWTs, private keys, `password=…`) are replaced with `[redacted]` before writing.
+Cards written by others are treated as untrusted: only well-formed fields are shown.
 `.quirebook/machines/<id>.json` records where the project lives on each machine.
 
 On another machine, after `git pull`, the project page shows **From other machines**:
 **↪ Continue here** (or `qb continue <id>`) opens a new session whose first message is
 that card (goal, outcome, open steps, files). **Who works on it** sums sessions, open
-steps and cost per person. `qb private <id>` (or *More → Keep private*) keeps a session
+steps (and cost, if allowed) per person. `qb private <id>` (or *More → Keep private*) keeps a session
 out: its card is removed. Quirebook writes the files; committing and pushing them stays with you.
 
 ## Remote access
@@ -303,7 +352,8 @@ qb serve --remote --allow-host myserver.tailnet.ts.net      # prints the sign-in
 - Only the listed host names are accepted (protection against DNS rebinding); behind a
   reverse proxy (`tailscale serve`, nginx) the public name must be listed, and the proxy's
   requests still need the key.
-- The key and the host list can only be changed from the machine's own browser or CLI.
+- The key, the host list, the other machines and the team template folders can only be
+  changed from the machine's own browser or CLI.
 - The key gives full control of Claude Code on that machine, browser terminal included:
   use it only on a private network (Tailscale, WireGuard, `ssh -L 8765:127.0.0.1:8765 server`),
   with HTTPS when the network is not already encrypted.
@@ -402,6 +452,8 @@ quirebook/tasks.py     pending tasks, manual status, ticked steps, notes
 quirebook/projects.py  projects: git root/worktree, shared context, conflicts
 quirebook/costs.py     costs, context weight, tips
 quirebook/claude_status.py  plan limits, activity and settings from Claude Code's local caches
+quirebook/board.py   the board: cards, proposals from the summaries, start, suggested moves
+quirebook/safe.py    untrusted input from other machines/people; secret scrubbing
 quirebook/projinit.py  project initialisation from templates (quirebook/templates/projects/)
 quirebook/handoff.py   context handoff to a new session
 quirebook/tree.py      session tree: forks, handoffs, subprocesses, subagents

@@ -186,11 +186,14 @@ def overview(r: dict) -> dict:
     except ConnectionError as e:
         out["error"] = str(e)
         return out
-    keep = ("session_id", "title", "cwd", "last_ts", "n_prompts", "cost_usd", "live", "where")
-    out.update(ok=True, machine=info,
-               live=[{k: s.get(k) for k in keep} for s in sessions if s.get("live")],
-               recent=[{k: s.get(k) for k in keep} for s in sessions[:15]],
-               pending=[{"session_id": t.get("session_id"), "title": t.get("title"),
-                         "status": t.get("status"), "last_ts": t.get("last_ts"),
-                         "open_items": t.get("open_items")} for t in (tasks.get("pending") or [])][:20])
+    # Another machine's answer is untrusted: only well-formed fields go on to the page.
+    from . import safe
+    sessions = sessions if isinstance(sessions, list) else []
+    pending = tasks.get("pending") if isinstance(tasks, dict) else None
+    clean = lambda xs: [x for x in (safe.remote_session(s) for s in xs) if x]
+    info = info if isinstance(info, dict) else {}
+    out.update(ok=True, machine={"id": safe.text(info.get("id"), 80), "name": safe.text(info.get("name"), 120)},
+               live=clean([s for s in sessions if isinstance(s, dict) and s.get("live")]),
+               recent=clean(sessions[:15]),
+               pending=clean(pending if isinstance(pending, list) else [])[:20])
     return out
