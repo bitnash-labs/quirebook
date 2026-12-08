@@ -263,8 +263,15 @@
     .grid2 { grid-template-columns: 1fr; }
     .kv { grid-template-columns: 1fr; } .kv dt { margin-top: 6px; }
   }
-  @media (max-width: 760px) { .logo span { display: none; } header { gap: 8px; flex-wrap: wrap; }
-    nav { order: 3; flex: 1 1 calc(100% - 110px); min-width: 0; } .navmore { order: 4; } }
+  /* Phone: two rows. Logo, search and + New; then the pages, scrolling sideways, with More at the end.
+     No Ctrl K (no keyboard shortcut there) and no plan-limits chip (it is under More → Usage). */
+  @media (max-width: 760px) {
+    header { flex-wrap: wrap; gap: 6px 8px; padding: 6px 10px; min-height: 0; }
+    .logo span, .spacer, #kBtn, #usageChip { display: none !important; }
+    .logo { order: 1; } #q { order: 2; flex: 1 1 0; min-width: 0; width: auto; } #newBtn { order: 3; }
+    nav { order: 4; flex: 1 1 calc(100% - 100px); min-width: 0; } .navmore { order: 5; flex: none; }
+    nav a, #navMoreBtn { padding: 6px 9px; }
+  }
 .to-summarise .tsrow { gap: 10px; padding: 4px 0; border-top: 1px solid var(--line); }
 .to-summarise .tsrow:first-of-type { border-top: 0; }
 .next-step { font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -274,6 +281,20 @@
 .navmore .menu-pop a.sel { color: var(--accent); font-weight: 600; }
 #navMoreBtn { color: var(--muted); white-space: nowrap; }
 #navMoreBtn.sel { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-@media (max-width: 760px) { .navmore .menu-pop { left: auto; right: 0; } }
+@media (max-width: 760px) { .navmore .menu-pop { left: auto; right: 0; z-index: 50; } }
+
+/* --- terminal on a phone: the terminal gets the screen, plus the keys a phone keyboard lacks --- */
+.termkeys { display: none; gap: 6px; padding: 6px 8px; background: var(--panel); border-top: 1px solid var(--line);
+  overflow-x: auto; scrollbar-width: none; flex: none; }
+.termkeys button { flex: none; min-width: 38px; padding: 8px 7px; font: 600 14px ui-monospace, Menlo, Consolas, monospace; }
+@media (pointer: coarse), (max-width: 760px) { .termkeys { display: flex; } }
+@media (max-width: 760px) {
+  body.termmode header { display: none; }
+  .termbar { gap: 8px; padding: 6px 10px; flex-wrap: nowrap; }
+  .termbar .t, .termbar .x { display: none; }
+  .termbar a.link { white-space: nowrap; }
+  .tstats { gap: 10px; font-size: 12px; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; }
+  .tstats .gauge { width: 40px; }
+}
 .qr { display: flex; justify-content: center; margin: 4px 0 10px; }
 .qr svg { width: 240px; height: 240px; }
