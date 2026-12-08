@@ -3,6 +3,8 @@ name = "quirebook"
 version = "0.1.0"
 description = "Quirebook: sessions, pending work, handoffs and costs for Claude Code"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.29",

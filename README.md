@@ -12,6 +12,12 @@ earlier names (`~/.local/share/claudebooksession` or `…/quire`, and the same u
 and `~/.cache`) are renamed to `quirebook` the first time it runs, unless a server of an
 older version is still running.
 
+> [!IMPORTANT]
+> **Unofficial, early, use at your own risk.** Quirebook is an independent project, not made,
+> endorsed or supported by Anthropic. "Claude" and "Claude Code" are Anthropic's trademarks,
+> used here only to say what Quirebook works with. Read the [disclaimer](#disclaimer) before
+> using remote access, sharing or deletion.
+
 ## Getting started
 
 ```bash
@@ -21,6 +27,9 @@ uv run qb serve              # web UI at http://127.0.0.1:8765
 ```
 
 To have `qb` available everywhere: `uv tool install --editable .`
+
+**[The guide](docs/guide/src/00-introduction.md)** walks through every feature with screenshots and
+use cases, and comes with a sandbox to try it all on made-up data ([how](docs/guide/README.md)).
 
 ## Privacy: where your data goes
 
@@ -667,7 +676,39 @@ quirebook/web.py       FastAPI API (localhost only, unless --remote)
 quirebook/terminal.py  opening Claude Code in a new terminal
 quirebook/webterm.py   terminals in the browser: PTY, WebSocket, reconnection
 quirebook/static/      web UI: index.html, app.js, app.css (no build)
+docs/guide/            the how-to guide: chapters, screenshots, sandbox and build scripts
 ```
 
 `QUIREBOOK_CLAUDE_DIR` changes the Claude folder read by Quirebook (useful for tests on a copy).
 Do not use `CLAUDE_CONFIG_DIR` for tests: it also moves the Claude login and summaries fail.
+
+## Disclaimer
+
+Quirebook is provided as is, without warranty of any kind (see [LICENSE](LICENSE)). In particular:
+
+- **Not affiliated with Anthropic.** It reads Claude Code's local files, whose format is not
+  documented and can change with any release: titles, costs and summaries can then be wrong
+  or missing until Quirebook is updated (`qb doctor` tells you). Costs are estimates, not
+  your bill.
+- **Your account, your terms.** Summaries, handoffs and sessions started from Quirebook run
+  the `claude` command with your own Claude Code account: they use your plan's limits or your
+  API credit, and you are responsible for using Claude Code within
+  [Anthropic's terms](https://www.anthropic.com/legal). The prompts of a session are sent to
+  Anthropic again, in part, each time you ask for its summary.
+- **Remote access gives control of your machine.** A device signed in to *read and run* has
+  a terminal and can run Claude Code with your permissions. Turn it on only on a private
+  network (Tailscale, WireGuard, SSH tunnel), keep the key secret, and sign out devices you no
+  longer use. You are responsible for who can reach it.
+- **Sharing publishes to your git remote.** Shared session cards contain summaries written by
+  an AI from your conversations: secret scrubbing lowers the risk but cannot catch everything.
+  Read a card before publishing it, and remember that git keeps history.
+- **Deleting is deleting.** The trash and *Empty trash* act on Claude Code's own session
+  files. Quirebook checks before moving anything, but keep backups of what matters.
+
+Report security problems privately: see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE). The browser terminal includes [xterm.js](https://xtermjs.org/) (MIT, see
+`quirebook/static/vendor/LICENSE-xterm.txt`).
+

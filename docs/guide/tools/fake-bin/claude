@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+# Fake `claude` for the guide's sandbox: the real Claude Code can never start from here.
+import json, sys
+if "-p" in sys.argv:
+    sys.stdin.read()
+    print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.002,
+        "modelUsage": {"claude-haiku-5-5": {}},
+        "structured_output": {"title": "Optimise the blog images", "goal": "Make the blog pages load faster.",
+            "summary": "Converted the images to WebP and added lazy loading.", "status": "in_progress",
+            "outcome": "Home page 40% lighter.", "next_steps": ["Convert the gallery images", "Measure again with Lighthouse"],
+            "open_questions": [], "topics": ["performance", "images"]}}))
+else:
+    print("This is the guide's fake claude: nothing was started.")

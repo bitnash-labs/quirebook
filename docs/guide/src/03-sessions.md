@@ -1,0 +1,82 @@
+# Sessions
+
+**Sessions** (`g s`) shows the list on the left and the detail on the right.
+
+![List and detail of a session](../img/03-session-detail.png)
+
+## The list
+
+- **Filters**: project, status and *empty* (also shows sessions without prompts). Below them you see how many
+  sessions there are and their total cost.
+- **Status icons**: ◐ in progress, ✗ blocked, ✓ completed, ~ abandoned, ? exploratory.
+- **archived** means the session has a copy in Quirebook's archive; ⏳ means it expires within 7 days.
+- Search (`/`) looks at titles, summaries and prompts.
+
+In the list, the project shows as the name of the folder the session started in.
+
+## The detail
+
+### The three main buttons
+
+- **▶ Open here** reopens the session *in the browser*. It is the real Claude Code (with `/rewind`,
+  permissions and slash commands) running in a terminal inside the page.
+  - If you close the page Claude keeps running: **▶ Back to terminal** reconnects you and replays the recent output.
+  - **Close session** closes it the way you would close a terminal window. The conversation stays saved.
+- **In the terminal** opens `claude --resume` in a new terminal tab (Windows Terminal on WSL).
+  Without a graphical terminal it copies the command to the clipboard.
+- **↪ Continue in a new session** makes a [handoff](05-handoff.html): worth it when the context is large.
+
+Under the buttons, the grey line warns you when the context is heavy. In the example it is 236k tokens:
+resuming that session after a pause rewrites all of it to the cache, and that costs.
+
+### The summary
+
+- **Status**, **goal**, **summary**, **Outcome**.
+- **Next steps** and **Open questions** can be ticked. Ticks count everywhere in Quirebook (Board,
+  handoffs, counts) and are tied to the step's text: if the summary is regenerated and a step's
+  wording changes, it shows up unticked again.
+- **Personal note**: the field under the questions, for a reminder of your own (*"Ask Marta…"*). It stays on this
+  machine, never goes to the team, and goes into the message of a handoff.
+- **Status**: by default the summary decides (*from the summary*). You can set it by hand; it holds
+  until you work on the session again.
+- **Tags** as labels; **Use the suggested title** takes the title the summary proposes.
+
+If the summary is missing or old (the session went on after it), a button generates or updates it.
+Updates are incremental: Claude receives the previous summary plus only the new events.
+
+### Family
+
+Related sessions: **fork**, **handoff** (sessions continued from this one) and sessions started by this one.
+The full view is **More → Tree** (`g t`).
+
+![The Tree page: families of sessions](../img/31-tree.png)
+
+### The tabs at the bottom
+
+- **Conversation**: the conversation in markdown, with tools grouped; *Newest first* reverses the order.
+- **Prompts**: only your messages.
+- **Modified files**: the files touched with Edit/Write.
+- **Details**: period, tokens, model, cost, tools used.
+
+## The session's "More" menu
+
+![The less frequent actions](../img/04-session-more.png)
+
+| Action | When you need it |
+|---|---|
+| Copy the command to resume | To paste `claude --resume …` wherever you like |
+| Open a copy here / in the terminal (fork) | The session is already open elsewhere, or you want to try another way without touching the original |
+| Open here with Remote Control | Reopens it here and makes it reachable from claude.ai/code and the Claude app (phone) too |
+| Add tag | Your own labels (`qb tag`) |
+| Move to another project… | The session ended up in the wrong project. Only Quirebook's grouping changes; files are untouched |
+| Share with the team… / Keep private | See [Sharing](10-sharing.html) |
+| Update the summary / Redo from scratch (sonnet) | An updated summary, or one redone with a stronger model |
+| Update the archive copy / Remove from the archive | See [Cleanup](09-cleanup.html) |
+| Delete session… | Moves it to the trash, with warnings and a confirmation |
+
+## Title
+
+Click the title to change it (or `qb rename <id> "Title"`). Quirebook writes it the way `/rename` does:
+it appends a line at the end of the file, which is never rewritten.
+
+> If the session is open at that moment, Claude may overwrite the title it holds in memory. In that case use `/rename` inside the session.
