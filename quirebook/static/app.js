@@ -359,7 +359,7 @@ async function renderDetail(id) {
       <span class="spacer"></span>${menu}
     </div>
     ${s.context_tokens >= 200000 && ["in_progress", "blocked"].includes(t.status) && !s.live ? `<div class="meta" style="margin:-6px 0 12px">
-      Context of ${fmtTok(s.context_tokens)} tokens: after a pause, resuming it rewrites all of it to the cache. ${m ? "“Continue in a new session” restarts with ~3k." : ""}</div>` : ""}
+      Context of ${fmtTok(s.context_tokens)} tokens: after a pause, resuming it rewrites all of it to the cache. ${m ? "“Continue in a new session” restarts like a new session, plus ~3k tokens of summary." : ""}</div>` : ""}
     ${summary}
     <div id="lineage"></div>
     <div class="tabs" role="tablist">

@@ -111,8 +111,9 @@ def advice(sessions: list[SessionSummary], groups: dict[str, list[SessionSummary
             out.append({"kind": "handoff", "weight": s.context_tokens, "session_id": s.session_id,
                         "title": f"«{s.title}» has a context of {s.context_tokens // 1000}k tokens",
                         "detail": f"Resuming it after a pause means rewriting ~{s.context_tokens // 1000}k tokens to the cache "
-                                  f"on every resume. A handoff restarts with ~{HANDOFF_TOKENS // 1000}k tokens of context "
-                                  "(summary, open steps, notes) and the transcript stays available for reference.",
+                                  f"on every resume. A handoff restarts like a new session (system prompt, tools, CLAUDE.md) "
+                                  f"plus ~{HANDOFF_TOKENS // 1000}k tokens of summary, open steps and notes, and the transcript "
+                                  "stays available for reference (qb costs --handoff: what it would have saved).",
                         "action": "Continue in new session"})
 
     # 2. heavy CLAUDE.md / memory: paid for on every request

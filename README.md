@@ -68,6 +68,7 @@ Also worth knowing:
 | `qb tree [<id>] [--all]` | session tree: forks, handoffs, sessions started by others, subagents |
 | `qb stats --by project\|month\|day\|model` | aggregated statistics |
 | `qb doctor` | check that Claude Code's sessions are read correctly (format changes) |
+| `qb costs --handoff [--at K]` | estimate, on your sessions, what handing off past K thousand tokens of context would have saved |
 | `qb summarize <id>` | session summary made by Claude |
 | `qb summarize --all [--apply-title]` | summarise all new or changed sessions |
 | `qb summarize --stale` / `--force` / `--dry-run --transcript` | only the outdated ones / from scratch / preview |
@@ -293,6 +294,37 @@ session and reasons in tokens, which are measured:
   used cache. Each tip has its own button (e.g. **↪ Continue in new session**).
 
 Token estimates from text (~3.5 characters per token) are indicative.
+
+### Would a handoff have saved money?
+
+Quirebook does not promise a saving: it estimates it on **your** sessions.
+
+```bash
+qb costs --handoff            # rule: hand off whenever the context passes 200k tokens
+qb costs --handoff --at 120   # another threshold, in thousands of tokens
+```
+
+For every session whose context passed the threshold, the answers after that point are priced
+again (at the model's prices, from the usage Claude Code recorded for each answer) as if you
+had handed off every time the context passed it:
+
+- a new session starts from what new sessions really cost here (the median context of the
+  first answer of your sessions: system prompt, tools, CLAUDE.md) plus the actual handoff
+  message built from the session's summary;
+- each later answer keeps its real growth, minus the old context it no longer carries (taken
+  off the cache reads first, then the cache writes: after a pause the whole context is
+  rewritten to the cache, which is where a handoff saves most);
+- every handoff pays a summary (its recorded cost, or an estimate) and the cache write of the
+  new session's start;
+- at a compaction, Claude Code already restarted from a summary, and so does the estimate.
+
+Each handoff has a fixed price (mostly writing the new session's start to the cache), so
+handing off shortly before a session ends costs more than it saves: such sessions are shown
+with a negative saving. What the estimate cannot see is whether the work would have gone as
+well: the new session knows only the summary and may read files again. The **REREAD** column
+says how many tokens each new session could read again (written to the cache, then carried
+along) before the saving is gone. Handoffs you really made with Quirebook are listed apart,
+with what the new session actually cost. Subagents are left out on both sides.
 
 ## Usage (plan limits and statistics)
 
@@ -601,6 +633,7 @@ quirebook/handoff.py   context handoff to a new session
 quirebook/tree.py      session tree: forks, handoffs, subprocesses, subagents
 quirebook/knowledge.py sharing in .quirebook/: session cards, machines, team
 quirebook/remote.py    remote access (key, devices, hosts) and other machines
+quirebook/handoff_bench.py  estimate of what handoffs would have saved (qb costs --handoff)
 quirebook/reorg.py     tidy-up suggestions
 quirebook/cli_ext.py   commands for tree, sharing, machines, remote, team, reorg
 quirebook/retention.py retention: cleanupPeriodDays and expiries

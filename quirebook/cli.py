@@ -584,7 +584,42 @@ def _project_data(args):
     return projects.group(sessions, registered, state.assigned()), live, views, pending_ids
 
 
+def cmd_handoff_estimate(args):
+    from . import handoff_bench, tasks
+    idx = load(args)
+    if not 20 <= args.at <= 2000:
+        sys.exit("--at is in thousands of tokens, between 20 and 2000")
+    print(f"Reading the sessions whose context passed {args.at}k tokens…", file=sys.stderr)
+    r = handoff_bench.report(idx.all(), tasks.State(), args.at * 1000)
+    if not r["sessions"]:
+        print(f"No session passed {args.at}k tokens of context: nothing to estimate (try a lower --at).")
+        return
+    print(f"If you had handed off whenever the context passed {args.at}k tokens (a new session here starts "
+          f"from ~{r['new_session_base'] // 1000}k: system prompt, tools, CLAUDE.md):\n")
+    print(f"{'SESSION':10} {'HANDOFFS':>8} {'ANSWERS':>7} {'PAID':>9} {'WITH HANDOFF':>13} {'SAVED':>9} {'REREAD':>7}  TITLE")
+    for x in r["sessions"][: args.limit]:
+        print(f"{x['session_id'][:8]:10} {x['handoffs']:>8} {x['answers_after']:>7} {x['actual_usd']:>8.2f}$ "
+              f"{x['with_handoff_usd']:>12.2f}$ {x['saving_usd']:>8.2f}$ {fmt_tokens(x['rereading_breakeven']):>7}  "
+              f"{clip(x['title'], 36)}")
+    with_ = round(sum(x["with_handoff_usd"] for x in r["sessions"]), 2)
+    print(f"\nTotal on these answers: paid {r['actual_usd']:.2f}$, with handoffs ~{with_:.2f}$ "
+          f"(summaries included): ~{r['saving_usd']:.2f}$ less ({r['saving_pct']:.0f}%)"
+          + (f"; {r['losing']} session(s) would have cost more" if r["losing"] else "") + ".")
+    print("\nAn estimate, not a measurement: the same answers (subagents excluded) priced again with a lighter")
+    print("context. It cannot tell whether the work would have gone as well: the new session knows only the")
+    print("summary and may read files again. REREAD: how many tokens each new session could read again")
+    print("(and then carry along) before the saving is gone.")
+    if r["measured"]:
+        print(f"\nHandoffs you really made with Quirebook: {len(r['measured'])}")
+        for m in r["measured"][: args.limit]:
+            first = f"{m['child_first_context'] // 1000}k" if m["child_first_context"] else "–"
+            print(f"  {m['parent'][:8]} ({(m['parent_context'] or 0) // 1000}k) → {m['child'][:8]} started at {first}, "
+                  f"cost {m['child_cost_usd']:.2f}$  {clip(m['title'], 40)}")
+
+
 def cmd_costs(args):
+    if args.handoff:
+        return cmd_handoff_estimate(args)
     from . import costs
     from .index import Index
     groups, live, views, _ = _project_data(args)
@@ -997,6 +1032,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("costs", help="costs, context and tips to spend less")
     sp.add_argument("-n", "--limit", type=int, default=12)
+    sp.add_argument("--handoff", action="store_true",
+                    help="estimate, on your sessions, what handing off past a context size would have saved")
+    sp.add_argument("--at", type=int, default=200, metavar="K",
+                    help="with --handoff: hand off whenever the context passes K thousand tokens (default 200)")
     sp.set_defaults(func=cmd_costs)
 
     sp = sub.add_parser("init", help="initialise a project from a template")
