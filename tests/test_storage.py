@@ -7,15 +7,15 @@ from pathlib import Path
 import pytest
 
 from conftest import SID_A, SID_B
+from quirebook import live
 
 
 @pytest.fixture
 def fake_live(env):
     """A process that looks like Claude Code, registered as an open session on SID_A."""
-    proc = subprocess.Popen(["bash", "-c", "exec -a claude-finto sleep 60"])
-    cmdline = Path(f"/proc/{proc.pid}/cmdline")
+    proc = subprocess.Popen(["bash", "-c", "exec -a fake-claude sleep 60"])
     for _ in range(100):                     # wait for the exec to complete
-        if cmdline.read_bytes().startswith(b"claude-finto"):
+        if (live._command(proc.pid) or "").startswith("fake-claude"):
             break
         time.sleep(0.01)
     reg = env.claude / "sessions" / f"{proc.pid}.json"
@@ -65,6 +65,19 @@ def test_live_session_details(env, fake_live):
     assert w["status_label"] == "waiting" and w["kind"] == "background"   # no tty
     assert hang_up(w["pid"]) is True
     assert SID_A not in live_sessions()
+
+
+def test_live_check_without_proc(env, fake_live, monkeypatch):
+    """macOS has no /proc: the command line comes from `ps`, and a dead process is gone."""
+    class NoProc(type(Path())):
+        def read_bytes(self):
+            raise FileNotFoundError(self)
+    monkeypatch.setattr(live, "Path", NoProc)
+    assert live._command(fake_live.pid).startswith("fake-claude")
+    assert live._alive(fake_live.pid) is True
+    fake_live.kill()
+    fake_live.wait()
+    assert live._command(fake_live.pid) == "" and live._alive(fake_live.pid) is False
 
 
 def test_purge_deletes_for_good(env, idx):

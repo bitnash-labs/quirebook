@@ -11,6 +11,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,13 +28,24 @@ def _alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    cmd = Path(f"/proc/{pid}/cmdline")
-    if cmd.exists():                    # pid reused by another program?
-        try:
-            return b"claude" in cmd.read_bytes()
-        except OSError:
-            return True
-    return True
+    cmd = _command(pid)                 # pid reused by another program? (a zombie has none)
+    return True if cmd is None else "claude" in cmd
+
+
+def _command(pid: int) -> str | None:
+    """The process's command line: /proc on Linux, `ps` elsewhere (macOS); None if unknown."""
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        pass
+    try:
+        r = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:               # no such process
+        return ""
+    out = r.stdout.strip()
+    return "" if out.startswith(("<defunct>", "(")) else out   # a zombie
 
 
 def _environ(pid: int) -> dict[str, str]:
