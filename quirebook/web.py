@@ -209,6 +209,10 @@ class HostIn(BaseModel):
     host: str
 
 
+class QrIn(BaseModel):
+    host: str = ""
+
+
 class DirsIn(BaseModel):
     dirs: list[str] = []
 
@@ -231,8 +235,7 @@ label{display:block}.opt{margin:4px 0 14px}.opt label{margin:6px 0}.meta{color:#
 button{padding:9px 16px;font:inherit;border:0;border-radius:8px;background:#c96442;color:#fff;cursor:pointer}
 .err{color:#b3261e}</style></head><body><form method="post" action="/login">
 <p><b>Quirebook</b></p>
-<label>Access key of this machine (<code>qb remote key</code>)
-<input type="password" name="key" value="{key}" autocomplete="current-password" {keyfocus}></label>
+{keyfield}
 <label>Name of this device
 <input type="text" name="name" maxlength="60" placeholder="e.g. phone, office laptop" {namefocus}></label>
 <div class="opt"><label><input type="radio" name="scope" value="read" checked> Read only: sessions, board, costs</label>
@@ -242,13 +245,21 @@ button{padding:9px 16px;font:inherit;border:0;border-radius:8px;background:#c964
 <p class="meta">Signed out after {idle} days without use.</p></form></body></html>"""
 
 
-def login_page_html(key: str = "", error: str = "", run_ok: bool = True) -> str:
+def login_page_html(key: str = "", error: str = "", run_ok: bool = True, code: str = "") -> str:
     from html import escape
+    if code:            # from a QR code: no key to type, the one-time code goes along hidden
+        keyfield = (f'<input type="hidden" name="code" value="{escape(code, quote=True)}">'
+                    f'<p class="meta">Signing in with a one-time code from a QR. It works once, within '
+                    f'{remote.PAIRING_MINUTES} minutes of showing it.</p>')
+    else:
+        keyfield = ('<label>Access key of this machine (<code>qb remote key</code>)\n'
+                    f'<input type="password" name="key" value="{escape(key, quote=True)}" '
+                    f'autocomplete="current-password" {"" if key else "autofocus"}></label>')
     note = ("" if run_ok else '<p class="meta">Running needs HTTPS here: this connection is not encrypted '
             "(on the server: <code>qb serve --tls-cert …</code>, or <code>--allow-http-run</code> on an "
             "already encrypted network such as Tailscale).</p>")
-    return (LOGIN_PAGE.replace("{key}", escape(key, quote=True))
-            .replace("{keyfocus}", "" if key else "autofocus").replace("{namefocus}", "autofocus" if key else "")
+    return (LOGIN_PAGE.replace("{keyfield}", keyfield)
+            .replace("{namefocus}", "autofocus" if key or code else "")
             .replace("{rundisabled}", "" if run_ok else "disabled").replace("{runnote}", note)
             .replace("{idle}", str(remote.DEVICE_IDLE_DAYS))
             .replace("{error}", f'<p class="err">{escape(error)}</p>' if error else ""))
@@ -355,12 +366,15 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         return HTMLResponse(_page())
 
     @app.get("/login")
-    def login_page(request: Request, key: str = ""):
+    def login_page(request: Request, key: str = "", code: str = ""):
         if not remote_mode:
             return RedirectResponse("/", status_code=303)
-        # The link printed by `qb serve --remote` fills in the key: the device still chooses
-        # its name and scope (a GET never signs in).
-        return HTMLResponse(login_page_html(key, run_ok=_run_ok(request)))
+        # The link printed by `qb serve --remote` fills in the key, a QR code a one-time code:
+        # the device still chooses its name and scope (a GET never signs in, nor spends a code).
+        if code and not remote.pairing_ok(code):
+            return HTMLResponse(login_page_html(error="This QR code has expired or was already used: "
+                                                      "show a new one (qb remote qr).", run_ok=_run_ok(request)), 401)
+        return HTMLResponse(login_page_html(key, run_ok=_run_ok(request), code=code))
 
     @app.post("/login")
     async def login(request: Request):
@@ -371,14 +385,20 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         from urllib.parse import parse_qs
         form = parse_qs((await request.body()).decode())
         field = lambda k: (form.get(k) or [""])[0]
-        key, scope = field("key"), field("scope") or "read"
+        key, code, scope = field("key"), field("code"), field("scope") or "read"
         run_ok = _run_ok(request)
-        if not remote.key_ok(key):
+        if code:
+            if not remote.pairing_ok(code):
+                return HTMLResponse(login_page_html(error="This QR code has expired or was already used: "
+                                                          "show a new one (qb remote qr).", run_ok=run_ok), 401)
+        elif not remote.key_ok(key):
             return HTMLResponse(login_page_html(error="Wrong key.", run_ok=run_ok), 401)
         if scope not in remote.SCOPES:
-            return HTMLResponse(login_page_html(key, "Choose read or run.", run_ok), 400)
+            return HTMLResponse(login_page_html(key, "Choose read or run.", run_ok, code), 400)
         if scope == "run" and not run_ok:
-            return HTMLResponse(login_page_html(key, "Running needs HTTPS on this server.", run_ok), 400)
+            return HTMLResponse(login_page_html(key, "Running needs HTTPS on this server.", run_ok, code), 400)
+        if code and not remote.pairing_ok(code, use=True):       # spent now, after the checks above
+            return HTMLResponse(login_page_html(error="This QR code was just used.", run_ok=run_ok), 401)
         token, _dev = remote.add_device(field("name"), scope)
         return _device_cookie(RedirectResponse("/", status_code=303), token, request.url.scheme == "https")
 
@@ -1453,6 +1473,15 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
     def remote_revoke_all(request: Request):
         _local_only(request)
         return {"revoked": remote.revoke(all=True)}
+
+    @app.post("/api/remote-access/qr")
+    def remote_qr(request: Request, body: QrIn):
+        _local_only(request)
+        try:
+            link = remote.pairing_link(body.host or None)
+        except (LookupError, ValueError) as e:
+            raise HTTPException(400, str(e))
+        return {**link, "svg": remote.qr_svg(link["url"])}
 
     @app.post("/api/remote-access/key")
     def remote_new_key(request: Request):

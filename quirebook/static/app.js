@@ -1090,7 +1090,8 @@ async function viewMachines() {
         <div class="lbl">Access key</div>
         <div class="row">${acc.key ? `<div class="cmd grow"><code id="accKey">••••••••••••</code><button class="small" data-act="key-show" data-key="${esc(acc.key)}">Show</button><button class="small" data-copy="${esc(acc.key)}">Copy</button></div>` : `<span class="meta">not created yet</span>`}
           <button class="small" data-act="key-new">${acc.key ? "New key" : "Create key"}</button></div>
-        <div class="row"><div class="lbl grow">Signed-in devices</div>${acc.devices.length > 1 ? `<button class="small" data-act="dev-revoke-all">Sign all out</button>` : ""}</div>
+        <div class="row"><div class="lbl grow">Signed-in devices</div>${acc.hosts.length ? `<button class="small" data-act="dev-qr">Sign in a device with a QR code</button>` : ""}
+          ${acc.devices.length > 1 ? `<button class="small" data-act="dev-revoke-all">Sign all out</button>` : ""}</div>
         ${acc.devices.map(x => `<div class="row"><span class="grow"><b>${esc(x.name)}</b> <span class="chip">${x.scope === "run" ? "read and run" : "read only"}</span>
             <span class="meta">signed in ${esc(ago(x.created_at))} · last used ${esc(ago(x.last_used))}</span></span>
             <button class="small" data-act="dev-revoke" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Sign out</button></div>`).join("") || `<p class="meta">None.</p>`}`
@@ -1192,6 +1193,14 @@ const ACT2 = {
   async "key-new"() {
     if (!await ask({title: "New access key?", ok: "Create", html: "<p>The old key stops working and every device is signed out: other machines and browsers will have to sign in again.</p>"})) return;
     const r = await post("/api/remote-access/key"); copy(r.key); return render();
+  },
+  async "dev-qr"() {
+    const r = await post("/api/remote-access/qr");
+    await ask({title: "Sign in a device", ok: "Done", html: `<div class="qr">${r.svg}</div>
+      <p>Scan it with the phone's camera, then choose the device's name and what it can do.</p>
+      <p class="meta">For <b>${esc(r.host)}</b>. It works once, within ${r.minutes} minutes; the device must be able to reach
+        this machine (for example on the same Tailscale network). Anyone who scans it in time can sign in: show it only to your own devices.</p>`});
+    return render();
   },
   async "dev-revoke"(d) {
     if (!await ask({title: `Sign out ${d.name}?`, ok: "Sign out", danger: true, html: "<p>That device will have to sign in again with the access key.</p>"})) return;

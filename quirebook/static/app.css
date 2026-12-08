@@ -275,3 +275,5 @@
 #navMoreBtn { color: var(--muted); white-space: nowrap; }
 #navMoreBtn.sel { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 @media (max-width: 760px) { .navmore .menu-pop { left: auto; right: 0; } }
+.qr { display: flex; justify-content: center; margin: 4px 0 10px; }
+.qr svg { width: 240px; height: 240px; }

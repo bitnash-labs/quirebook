@@ -549,6 +549,10 @@ qb serve --remote --allow-host NAME --tls-cert NAME.crt --tls-key NAME.key   # H
   key** (`qb remote key`) is only used to sign in: each browser then becomes a **device**
   with its own name and token (HttpOnly, SameSite=Strict cookie; only a hash of it is kept
   on the server), and the key itself never stays in the browser.
+- **QR code sign-in.** `qb serve --remote` also prints a QR code, `qb remote qr [HOST]` prints a new
+  one, and *Machines → Sign in a device with a QR code* shows one in the page. It carries a one-time
+  code instead of the key: it signs in one device, once, within 10 minutes (only its hash is stored;
+  *Sign all out* and a new key cancel it). The device still chooses its name and scope.
 - A device signs in to **read only** (sessions, board, costs; the default) or to **read and
   run** (browser terminal, starting Claude, any change). Running needs HTTPS: over plain HTTP
   a device can only read, unless the server was started with `--allow-http-run`, which you

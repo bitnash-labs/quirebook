@@ -534,6 +534,14 @@ def cmd_remote(args):
         except (LookupError, ValueError) as e:
             sys.exit(str(e))
         print("Signed out:", ", ".join(f"{x['name']} ({x['id']})" for x in gone) or "nobody")
+    elif a == "qr":
+        try:
+            link = remote.pairing_link(args.value)
+        except (LookupError, ValueError) as e:
+            sys.exit(str(e))
+        print(remote.qr_text(link["url"]))
+        print(f"Scan it with the device to sign in: once, within {link['minutes']} minutes ({link['host']}).")
+        print(f"Or open: {link['url']}")
     elif a == "allow-host":
         print("Allowed host names:", ", ".join(remote.allow_host(args.value)))
     elif a == "deny-host":
@@ -695,8 +703,8 @@ def register(sub) -> None:
 
     sp = sub.add_parser("remote", help="remote access: key, allowed hosts, other servers")
     sp.add_argument("action", nargs="?", default="ls",
-                    choices=["ls", "key", "allow-host", "deny-host", "add", "rm", "status", "devices", "revoke"])
-    sp.add_argument("value", nargs="?", help="host name, server name for add/rm, device id or name for revoke")
+                    choices=["ls", "key", "qr", "allow-host", "deny-host", "add", "rm", "status", "devices", "revoke"])
+    sp.add_argument("value", nargs="?", help="host name (also for qr), server name for add/rm, device id or name for revoke")
     sp.add_argument("url", nargs="?")
     sp.add_argument("key", nargs="?")
     sp.add_argument("--new", action="store_true", help="with key: create a new key (signs every device out)")

@@ -942,6 +942,12 @@ def cmd_serve(args):
         print(f"  allowed host names: {', '.join(hosts) or '(none: qb serve --remote --allow-host NAME)'}")
         for h in hosts:
             print(f"  sign-in link: {scheme}://{h}:{args.port}/login?key={key}")
+        remote.set_serving(scheme, args.port)
+        if hosts:
+            link = remote.pairing_link()
+            print(f"\n  Or scan this QR code with the device (one-time sign-in, valid {link['minutes']} minutes;"
+                  f" a new one: qb remote qr):")
+            print(remote.qr_text(link["url"]))
         if args.tls_cert:
             print("  Other devices can sign in to read, or to read and run (terminal, starting Claude).")
         elif args.allow_http_run:

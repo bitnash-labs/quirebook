@@ -149,3 +149,57 @@ def test_local_browser_manages_devices(setup):
                                                            "device": None}
         assert c.delete(f"/api/remote-access/devices/{dev['id']}", headers=H).status_code == 200
         assert remote.devices() == []
+
+
+def test_qr_code_signs_in_one_device_once(setup):
+    from quirebook.web import create_app
+    remote, key = setup
+    remote.set_serving("https", 8765)
+    with TestClient(create_app(remote_mode=True), base_url="http://127.0.0.1:8765") as local:
+        r = local.post("/api/remote-access/qr", json={}, headers=H).json()
+    assert r["url"].startswith(f"https://{HOST}:8765/login?code=") and r["svg"].startswith("<svg")
+    code = r["url"].split("code=")[1]
+    assert code not in (remote._path()).read_text() and key not in r["url"]      # only a hash is kept
+    with client(create_app(remote_mode=True), "https") as c:
+        page = c.get(f"/login?code={code}")
+        assert page.status_code == 200 and 'name="key"' not in page.text and "one-time code" in page.text
+        assert c.post("/api/remote-access/qr", json={}, headers=H).status_code in (401, 403)   # not from a device
+        r = c.post("/login", data={"code": code, "scope": "run", "name": "phone"}, follow_redirects=False)
+        assert r.status_code == 303 and [d["name"] for d in remote.devices()] == ["phone"]
+        assert remote.devices()[0]["scope"] == "run"
+        c.cookies.clear()
+        r = c.post("/login", data={"code": code, "scope": "read", "name": "thief"}, follow_redirects=False)
+        assert r.status_code == 401 and len(remote.devices()) == 1               # spent
+        assert c.get(f"/login?code={code}").status_code == 401
+        assert c.post("/login", data={"code": "made-up", "scope": "read"}).status_code == 401
+
+
+def test_qr_code_expires_and_is_cleared_by_new_key_or_sign_all_out(setup):
+    from quirebook.web import create_app
+    remote, key = setup
+    code, _ = remote.new_pairing()
+    d = remote.load()
+    d["pairings"][0]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(timespec="seconds")
+    remote._save(d)
+    assert not remote.pairing_ok(code) and remote.load()["pairings"] == []        # expired ones are dropped
+    code, _ = remote.new_pairing()
+    remote.revoke(all=True)
+    assert not remote.pairing_ok(code)
+    code, _ = remote.new_pairing()
+    remote.rotate_key()
+    assert not remote.pairing_ok(code)
+    # a wrong scope does not spend the code
+    code, _ = remote.new_pairing()
+    with client(create_app(remote_mode=True)) as c:                              # plain HTTP: no run
+        assert c.post("/login", data={"code": code, "scope": "run"}).status_code == 400
+        assert remote.pairing_ok(code)
+
+
+def test_qr_needs_an_allowed_host(env):
+    from quirebook import remote
+    with pytest.raises(LookupError):
+        remote.pairing_link()
+    remote.allow_host(HOST)
+    with pytest.raises(ValueError):
+        remote.pairing_link("other.example")
+    assert remote.pairing_link(HOST)["host"] == HOST

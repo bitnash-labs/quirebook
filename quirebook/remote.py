@@ -41,6 +41,8 @@ LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "testclient"}
 COOKIE = "quirebook_key"
 SCOPES = ("read", "run")
 DEVICE_IDLE_DAYS = 14
+PAIRING_MINUTES = 10                     # a QR sign-in code is valid this long, and only once
+MAX_PAIRINGS = 20
 MAX_DEVICES = 50
 _TOUCH_EVERY = timedelta(hours=1)        # last use is written at most this often
 _lock = threading.RLock()
@@ -58,6 +60,7 @@ def load() -> dict:
     d.setdefault("hosts", [])
     d.setdefault("remotes", [])
     d.setdefault("devices", [])
+    d.setdefault("pairings", [])
     return d
 
 
@@ -85,8 +88,88 @@ def rotate_key() -> str:
         d = load()
         d["key"] = secrets.token_urlsafe(32)
         d["devices"] = []
+        d["pairings"] = []
         _save(d)
         return d["key"]
+
+
+# --- one-time sign-in codes (the QR code) -------------------------------------------------
+# Scanning a QR is easier than typing the key, and safer than putting the key in it: the code
+# signs in one device, once, within PAIRING_MINUTES. Only its hash is stored.
+
+def new_pairing() -> tuple[str, str]:
+    """A one-time sign-in code: returns (code, expiry as ISO time)."""
+    code = secrets.token_urlsafe(24)
+    now = _now()
+    exp = _iso(now + timedelta(minutes=PAIRING_MINUTES))
+    with _lock:
+        d = load()
+        live = [x for x in d["pairings"] if x.get("expires_at", "") > _iso(now)]
+        d["pairings"] = (live + [{"hash": _hash(code), "expires_at": exp}])[-MAX_PAIRINGS:]
+        _save(d)
+    return code, exp
+
+
+def pairing_ok(code: str | None, use: bool = False) -> bool:
+    """Is the code valid? With use=True it is also spent: it cannot sign in a second device."""
+    if not code:
+        return False
+    h, now = _hash(code), _iso(_now())
+    with _lock:
+        d = load()
+        live = [x for x in d["pairings"] if x.get("expires_at", "") > now]
+        found = any(hmac.compare_digest(x["hash"], h) for x in live)
+        if use or len(live) != len(d["pairings"]):
+            d["pairings"] = [x for x in live if not (use and hmac.compare_digest(x["hash"], h))]
+            _save(d)
+    return found
+
+
+def set_serving(scheme: str, port: int) -> None:
+    """Remembered by `qb serve --remote`, so that QR codes shown elsewhere point to it."""
+    with _lock:
+        d = load()
+        d["serving"] = {"scheme": scheme, "port": port}
+        _save(d)
+
+
+def pairing_link(host: str | None = None) -> dict:
+    """A new one-time code and the sign-in link that carries it, for an allowed host name
+    (the first one by default: names before bare addresses)."""
+    d = load()
+    hosts = sorted(d["hosts"], key=lambda h: h.replace(".", "").isdigit())
+    if host:
+        host = host.strip().lower()
+        if host not in hosts:
+            raise ValueError(f"'{host}' is not an allowed host name (qb remote allow-host {host})")
+    elif hosts:
+        host = hosts[0]
+    else:
+        raise LookupError("No allowed host names yet: qb serve --remote --allow-host NAME")
+    srv = d.get("serving") or {"scheme": "https", "port": 8765}
+    code, exp = new_pairing()
+    return {"url": f"{srv['scheme']}://{host}:{srv['port']}/login?code={code}", "host": host,
+            "expires_at": exp, "minutes": PAIRING_MINUTES}
+
+
+def qr_text(data: str) -> str:
+    """A QR code drawn with characters, to scan from the terminal."""
+    import io
+
+    import segno
+    out = io.StringIO()
+    segno.make(data, error="m").terminal(out=out, compact=True, border=2)
+    return out.getvalue()
+
+
+def qr_svg(data: str) -> str:
+    import io
+
+    import segno
+    qr, out = segno.make(data, error="m"), io.BytesIO()
+    qr.save(out, kind="svg", scale=6, border=2, dark="#1f1d1a", light="#ffffff", xmldecl=False, svgns=True)
+    w, h = qr.symbol_size(scale=6, border=2)
+    return out.getvalue().decode().replace("<svg ", f'<svg viewBox="0 0 {w} {h}" ', 1)   # so CSS can size it
 
 
 # --- devices (signed-in browsers) ---------------------------------------------------------
@@ -168,6 +251,7 @@ def revoke(ref: str | None = None, all: bool = False) -> list[dict]:
         d = load()
         if all:
             gone, d["devices"] = d["devices"], []
+            d["pairings"] = []                  # nor can a QR shown earlier sign anyone in
         else:
             ref = (ref or "").strip()
             gone = [x for x in d["devices"] if x["id"] == ref] or [x for x in d["devices"] if x["name"] == ref]

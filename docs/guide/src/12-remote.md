@@ -22,6 +22,10 @@ qb serve --remote --allow-host NAME --tls-cert NAME.crt --tls-key NAME.key    # 
 
 1. **Access key** (`qb remote key`, or **Create key** on Machines): used only to sign in.
 2. Every browser that signs in becomes a **device**, with its own name and token (a cookie). The key does not stay in the browser.
+   - **Easier: a QR code.** `qb serve --remote` prints one at start, `qb remote qr` prints a new one, and
+     **Machines → Sign in a device with a QR code** shows one on screen. Scan it with the phone: it opens the
+     sign-in page with no key to type. The code in it works **once, within 10 minutes**, so a photo of it taken
+     later is useless; it is also cancelled by *Sign all out* and by a new key.
 3. When signing in you choose the permission:
    - **read only** (default): sessions, Board, costs;
    - **read and run**: browser terminal, starting Claude and any change. **It needs HTTPS.**
