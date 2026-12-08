@@ -4,7 +4,8 @@
   sessions/<session-id>.json   one "card" per session: title, author, machine, status, goal,
                                summary, outcome, open steps, topics, files touched (relative
                                to the project), cost and tokens if the team allows it
-  machines/<machine-id>.json   where the project lives on each machine that uses it
+  machines/<machine-id>.json   the machines that use the project: name, folder name (not its
+                               path, which holds the system user name), last seen
   board/<card-id>.json         a card of the team board (teamboard.py)
 
 Cards and machine files live on the separate git branch "quirebook" (gitsync.py): never on
@@ -472,7 +473,7 @@ def _plan(root: str, sessions: list[SessionSummary], state, links, existing: dic
             continue
         changes[path] = _dump({**c, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
         written.append(s.session_id)
-    # where the project lives on this machine: once something of ours is shared, at most daily
+    # this machine uses the project: once something of ours is shared, at most daily
     m = machine()
     mine = [p for p, raw in existing.items() if p.startswith("sessions/") and p not in changes
             and ((_load(raw) or {}).get("machine") or {}).get("id") == m["id"]]
@@ -480,8 +481,10 @@ def _plan(root: str, sessions: list[SessionSummary], state, links, existing: dic
         mpath = f"machines/{m['id']}.json"
         old = _load(existing.get(mpath)) or {}
         today = datetime.now(timezone.utc).date().isoformat()
-        if old.get("root") != str(root) or old.get("name") != m["name"] or (old.get("last_seen") or "")[:10] != today:
-            changes[mpath] = _dump({"id": m["id"], "name": m["name"], "root": str(root),
+        folder = Path(root).name
+        if ("root" in old or old.get("folder") != folder or old.get("name") != m["name"]
+                or (old.get("last_seen") or "")[:10] != today):        # "root": written by older versions
+            changes[mpath] = _dump({"id": m["id"], "name": m["name"], "folder": folder,
                                     "last_seen": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                     "quirebook_version": QUIREBOOK_VERSION})
     return changes, written, removed

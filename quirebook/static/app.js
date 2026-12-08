@@ -317,7 +317,8 @@ async function renderDetail(id) {
         ${m.title && m.title !== s.custom_title && !onlyArch ? `<button class="small ghost" data-act="apply-title" data-title="${esc(m.title)}" title="${esc(m.title)}">Use the suggested title</button>` : ""}
       </div></div>`
     : `<div class="card"><div class="row"><div style="flex:1;min-width:220px"><b>No summary</b>
-        <div class="meta">Claude reads the conversation and extracts the goal, outcome, next steps and open questions (about one cent with haiku).</div></div>
+        <div class="meta">Claude reads the conversation and extracts the goal, outcome, next steps and open questions (about one cent with haiku).
+          The prompts and shortened replies are sent to Claude through your Claude Code account, with no tools and without saving a session.</div></div>
         <button class="primary" data-act="summarize" data-id="${s.session_id}">Generate summary</button></div></div>`;
   const menu = `<div class="menu"><button class="ghost" data-act="menu" aria-label="More actions" title="More actions">⋯ More</button>
       <div class="menu-pop" hidden>
@@ -861,6 +862,9 @@ async function act(name, d) {
       }
       case "bulk-summary": {
         const list = (await api("/api/tasks")).needs_summary;
+        if (!list.length) return;
+        if (!await ask({title: `Summarise ${plural(list.length, "session", "sessions")}?`, ok: "Summarise",
+            html: `<p>Each conversation (prompts, shortened replies, tool names) is sent to Claude with haiku through your Claude Code account, like Claude Code itself does: no tools, no session saved. About one cent per session.</p>`})) return;
         let ok = 0; d.el.disabled = true;
         for (const [i, s] of list.entries()) {
           d.el.textContent = `Summarising ${i + 1}/${list.length}…`;
@@ -994,7 +998,7 @@ async function renderKnowledge(d) {
     ${k.published.length && k.effective === "review" ? `<div class="meta">${plural(k.published.length, "session", "sessions")} published by you.</div>` : ""}
     ${review}
     ${k.private.length ? `<div class="meta">${plural(k.private.length, "session is", "sessions are")} private and never shared.</div>` : ""}
-    ${k.machines.length ? `<div class="meta" style="margin-top:6px">Machines: ${k.machines.map(m => `<span title="${esc(m.root)}">${esc(m.name)}${m.this ? " (this one)" : ""}</span>`).join(" · ")}</div>` : ""}
+    ${k.machines.length ? `<div class="meta" style="margin-top:6px">Machines: ${k.machines.map(m => `<span title="${esc(m.folder ? "folder " + m.folder : "")}">${esc(m.name)}${m.this ? " (this one)" : ""}</span>`).join(" · ")}</div>` : ""}
     ${others ? `<div class="lbl">From other machines</div><table class="plain">${others}</table>` : ""}
     ${k.team.length > 1 ? `<div class="lbl">Who works on it</div><table class="plain"><tr><th>Person</th><th>Sessions</th><th>In progress</th><th>Open steps</th><th>Cost</th><th>Last</th></tr>
       ${k.team.map(r => `<tr><td>${esc(r.author)}<div class="meta">${esc(r.machines.join(", "))}</div></td><td>${r.sessions}</td><td>${r.in_progress}</td><td>${r.open_steps}</td><td>${r.cost_usd === undefined ? `<span class="meta" title="Hidden by the team rules">–</span>` : fmtUsd(r.cost_usd)}</td><td>${ago(r.last_ts)}</td></tr>`).join("")}</table>` : ""}`}`;
@@ -1067,6 +1071,13 @@ async function viewMachines() {
     <div class="card"><div class="row"><h2>Other machines</h2><span class="spacer"></span>${acc.local ? `<button class="small primary" data-act="remote-add">+ Add a machine</button>` : ""}</div>
       <p class="meta" style="margin-top:0">Other computers where Quirebook runs with <code>--remote</code>: their open sessions and pending tasks, here.</p>
       <div id="remotes">${rem.length ? rem.map(r => `<div class="remote" data-name="${esc(r.name)}"><b>${esc(r.name)}</b> <span class="meta">${esc(r.url)} · loading…</span></div>`).join("") : `<div class="empty">No other machines yet.</div>`}</div></div>
+
+    <div class="card"><h2>Where your data goes</h2>
+      <div class="kv-list">
+        <p><b>Only here:</b> transcripts, the index, summaries, notes, personal cards, private sessions, the access key. Folders readable only by you.</p>
+        <p><b>To Claude (Anthropic, through your Claude Code account):</b> a session's prompts and shortened replies, only when you ask for its summary.</p>
+        <p><b>To your team:</b> only in projects you shared, and with the default rule only the cards you publish after reading them: goal, summary, open steps, files touched. Never prompts, replies or transcripts.</p>
+        <p class="meta">Secrets in well-known formats are removed from shared cards, but that lowers the risk rather than removing it, and git keeps what was shared in its history. Details: the <i>Privacy</i> section of the README.</p></div></div>
 
     <div class="card"><h2>Team templates</h2>
       <p class="meta" style="margin-top:0">Folders of project templates shared with others (for example a git repository everyone clones): they show up in <b>+ New project</b>, next to the built-in ones and yours.</p>
@@ -1639,7 +1650,8 @@ function teamSettingsBox(k, root) {
 async function previewPublish(sid) {
   let p; try { p = await api(`/api/sessions/${encodeURIComponent(sid)}/card`); } catch (e) { return toast(e.message); }
   const c = p.card, li = xs => xs?.length ? `<ul>${xs.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : `<span class="meta">none</span>`;
-  const html = `<p class="meta">This is exactly what the team will see in <code>.quirebook/sessions/</code> after you commit and push. Never the conversation, your notes or paths outside the project.</p>
+  const html = `<p class="meta">This is exactly what the team will see: anyone who can read the project's git remote. Never the conversation, your notes or paths outside the project.
+      Check it for anything private: once sent, it stays in the git history even if you stop sharing later.</p>
     <dl class="kv">
       <dt>Title</dt><dd>${esc(c.title)}</dd><dt>Author</dt><dd>${esc(c.author || "(git user.name not set)")}</dd>
       <dt>Status</dt><dd>${esc(label(c.status))}</dd><dt>Goal</dt><dd>${esc(c.goal || "")}</dd>

@@ -10,6 +10,7 @@ scrub() removes well-known secret formats from text that is about to be shared.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 SESSION_ID = re.compile(r"^[0-9A-Za-z-]{8,64}$")
 STATUSES = {"in_progress", "blocked", "completed", "abandoned", "exploratory"}
@@ -107,7 +108,8 @@ def machine_entry(m) -> dict | None:
     if not isinstance(m, dict):
         return None
     return {"id": text(m.get("id"), 80), "name": text(m.get("name"), 120),
-            "root": text(m.get("root"), 1000), "last_seen": text(m.get("last_seen"), 40)}
+            "folder": text(m.get("folder"), 200) or text(Path(str(m.get("root") or "")).name, 200),
+            "last_seen": text(m.get("last_seen"), 40)}
 
 
 def remote_session(s) -> dict | None:

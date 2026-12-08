@@ -22,6 +22,34 @@ uv run qb serve              # web UI at http://127.0.0.1:8765
 
 To have `qb` available everywhere: `uv tool install --editable .`
 
+## Privacy: where your data goes
+
+Quirebook reads Claude Code's files where they are and never sends anything by itself. Data
+leaves this machine only through three doors, each opened by you:
+
+| | What | When |
+|---|---|---|
+| **Only here** | Transcripts (read in place; archive copies in `~/.local/share/quirebook`), the index, summaries, personal notes and statuses, personal board cards, private sessions, the remote access key and devices. All folders are readable only by you. | Always |
+| **The AI provider** (Anthropic, through your Claude Code account) | To write a summary, `claude -p` receives the session's prompts (up to 4,000 characters each), Claude's replies (shortened), tool names with a short hint (file path or command, up to 80 characters) and the previous summary; very long sessions are cut to ~150,000 characters. It runs with no tools and is not saved as a session. The same conversation already went to Claude when it happened; this sends it again, in part. | Only when you ask for a summary: *Generate summary*, *Summarise* for several sessions, `qb summarize`, or continuing a session that has none yet |
+| **Your team** (people with access to the project's git remote) | Session cards: title, author (git `user.name`), machine name, branch, status, goal, summary, outcome, open steps and questions, topics, files touched (relative to the project), cost only if the team allows it. Team board cards: title, notes, column, who took it and who changed it. Machine files: machine name and the project's folder name. Never prompts, replies, transcripts, personal notes or paths outside the project. | Only for projects you initialised and shared (`qb share on`), with the team rule `review` by default: a session goes out after you look at its card and publish it. The first push of a project asks first and says if the repository is public. |
+
+Also worth knowing:
+
+- **Secrets.** Before a card is written, well-known secret formats (API keys `sk-…`, GitHub
+  tokens, AWS keys, JWTs, private keys, `password=…`) are replaced with `[redacted]`. This
+  lowers the risk, it does not remove it: a secret in an unusual form, or private information
+  that is not a secret, can still end up in a summary. With `review`, read the card before
+  publishing it; `qb private <id>` keeps a session out for good.
+- **Git keeps history.** A card that was shared and then removed or changed is still in the
+  history of the `quirebook` branch, and in the clones of whoever already fetched it.
+- **Other connections**: to tell you whether a GitHub repository is public, Quirebook asks
+  `gh` or `api.github.com` about that repository (owner and name only); remote access and
+  *Other machines* only talk to the machines you configured. A device signed in to this
+  machine's remote access sees what this machine's browser sees, transcripts included.
+- **First messages you start from Quirebook** (handoffs, ▶ Start on a board card, continuing
+  a teammate's session) go to Claude like anything you type in Claude Code, and you see them
+  before they are sent.
+
 ## Commands
 
 | Command | What it does |
@@ -169,12 +197,13 @@ alter it. If there is no graphical terminal, the buttons copy the command to the
 
 `qb summarize` passes the transcript to `claude -p` (it uses your Claude Code account,
 no API key) and gets back a validated JSON with: suggested title, goal,
-summary, status (completata / in corso / bloccata / abbandonata / esplorativa), outcome,
+summary, status (completed / in progress / blocked / abandoned / exploratory), outcome,
 next steps, open questions, topics.
 
 - The call uses `--no-session-persistence --safe-mode --tools ""`: it creates no sessions and
   cannot execute anything.
-- The transcript includes the prompts, the (shortened) replies and the tools in compact form.
+- The transcript includes the prompts, the (shortened) replies and the tools in compact form
+  (see [Privacy](#privacy-where-your-data-goes): this is what goes to the AI provider).
   Huge sessions are reduced to ~150k characters: beginning and end in full, from the
   middle only the user's messages.
 - **Incremental**: if the session has moved on, Claude receives the previous summary
@@ -398,7 +427,8 @@ cost and tokens only if the team rules allow it. Never prompts, answers, persona
 Well-known secret formats that a summary might quote (API keys `sk-…`, GitHub tokens,
 AWS keys, JWTs, private keys, `password=…`) are replaced with `[redacted]` before writing.
 Cards written by others are treated as untrusted: only well-formed fields are shown.
-`machines/<id>.json` records where the project lives on each machine.
+`machines/<id>.json` records which machines use the project (machine name and folder name,
+not its path, which would show the system user name).
 
 On another machine, after the sync, the project page shows **From other machines**:
 **↪ Continue here** (or `qb continue <id>`) opens a new session whose first message is

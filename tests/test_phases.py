@@ -91,6 +91,15 @@ def test_share_writes_cards_without_transcripts(env, idx):
     assert "Fix the login" not in text             # no prompts
     assert str(env.tmp) not in text                # no absolute paths
     assert knowledge.machines(env.proj_a)[0]["this"] is True
+    # the machine file says which machines use the project, not where (the path holds the user name)
+    mfile = next((env.proj_a / ".quirebook" / "machines").glob("*.json"))
+    mtext = mfile.read_text()
+    assert str(env.tmp) not in mtext and json.loads(mtext)["folder"] == env.proj_a.name
+    assert knowledge.machines(env.proj_a)[0]["folder"] == env.proj_a.name
+    # one written by an older version (with the path) is rewritten without it at the next sync
+    mfile.write_text(json.dumps({**json.loads(mtext), "root": str(env.proj_a)}))
+    knowledge.sync_project(str(env.proj_a), [s], st, [])
+    assert str(env.tmp) not in mfile.read_text()
     # unchanged: not rewritten
     assert knowledge.sync_project(str(env.proj_a), [s], st, [])["written"] == []
     # private: the card goes away
