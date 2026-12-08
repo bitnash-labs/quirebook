@@ -939,6 +939,9 @@ def cmd_serve(args):
             remote.allow_host(h)
         hosts = remote.load()["hosts"]
         print(f"Quirebook web UI at {scheme}://{args.host}:{args.port}  (remote access ON)")
+        if args.host in ("127.0.0.1", "localhost", "::1"):
+            print("  Note: listening on this computer only, so no other device can reach it. Add --host with "
+                  "this machine's private-network address (with Tailscale: --host \"$(tailscale ip -4)\").")
         print(f"  allowed host names: {', '.join(hosts) or '(none: qb serve --remote --allow-host NAME)'}")
         for h in hosts:
             print(f"  sign-in link: {scheme}://{h}:{args.port}/login?key={key}")

@@ -46,4 +46,5 @@ The same table is in **Machines → Where your data goes**.
 | The summary is missing or old (`*` in `qb ls`) | **Update the summary**, or `qb summarize --stale` |
 | "Sign in required" when opening the page | You are connecting as another user or from another machine: see [Remote access](12-remote.md) |
 | Syncing asks for a password | Run `git fetch` once in a terminal, or set up an SSH key |
+| Remote access: the phone cannot reach Quirebook | [If the phone cannot reach it](12-remote.md#if-the-phone-cannot-reach-it) |
 | A project shows up twice | Two folders with the same id (a copy): Quirebook deliberately keeps them apart |

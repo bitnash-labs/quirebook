@@ -1080,7 +1080,8 @@ async function viewMachines() {
       ${acc.remote_mode ? `<div class="box info">Remote access is <b>on</b>: other devices sign in with the access key, to read only or to read and run.
           ${acc.allow_http_run ? "Running is allowed over plain HTTP too (the network must already be encrypted)." : "Over plain HTTP they can only read; running needs HTTPS."}</div>`
         : `<p class="meta">Off: Quirebook only answers this computer. To turn it on, restart with:</p>
-           <div class="cmd"><code>qb serve --remote --allow-host ${esc(host)}</code><button class="small" data-copy="qb serve --remote --allow-host ${esc(host)}">Copy</button></div>`}
+           <div class="cmd"><code>qb serve --remote --host ADDRESS --allow-host ${esc(host)}</code><button class="small" data-copy="qb serve --remote --host ADDRESS --allow-host ${esc(host)}">Copy</button></div>
+           <p class="meta"><code>ADDRESS</code>: this machine's address on the private network (with Tailscale, <code>tailscale ip -4</code>). Add <code>--tls-cert</code> and <code>--tls-key</code> for HTTPS.</p>`}
       <p class="meta">Only on a private network (Tailscale, WireGuard or an SSH tunnel: <code>ssh -L 8765:127.0.0.1:8765 server</code>). A device signed in to run has full control of Claude Code on this machine, terminal included. Devices are signed out after ${acc.idle_days} days without use.</p>
       ${!me.access.local ? `<div class="row"><span class="grow">This device: <b>${esc(me.access.device?.name || "another server")}</b> · ${me.access.scope === "run" ? "read and run" : "read only"}</span>
         ${me.access.device ? `<button class="small" data-act="sign-out">Sign out</button>` : ""}</div>` : ""}

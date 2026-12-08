@@ -124,7 +124,7 @@ Also worth knowing:
 | `qb continue <id> [project] [--yes]` | continue here a session from another machine (from its card; its message is shown and asked about first) |
 | `qb team [project]` / `qb team --templates DIR…` | who works on the project / shared template folders |
 | `qb machine [name]` | this machine's name and id |
-| `qb serve --remote --allow-host NAME [--tls-cert F --tls-key F] [--allow-http-run]` | web UI reachable from other machines: devices sign in with the access key, to read or to run |
+| `qb serve --remote --host ADDR --allow-host NAME [--tls-cert F --tls-key F] [--allow-http-run]` | web UI reachable from other machines: devices sign in with the access key, to read or to run |
 | `qb remote key [--new]` / `allow-host NAME` / `deny-host NAME` | access key and allowed host names |
 | `qb remote devices` / `revoke ID\|NAME` / `revoke --all` | signed-in devices, and signing them out |
 | `qb remote add NAME URL KEY` / `rm NAME` / `status` | other machines running Quirebook |
@@ -541,9 +541,20 @@ out: its card is removed.
 By default `qb serve` only answers this computer. To reach it from elsewhere:
 
 ```bash
-qb serve --remote --allow-host myserver.tailnet.ts.net      # prints the sign-in link
-qb serve --remote --allow-host NAME --tls-cert NAME.crt --tls-key NAME.key   # HTTPS (e.g. `tailscale cert NAME`)
+qb serve --remote --host ADDRESS --allow-host NAME --tls-cert NAME.crt --tls-key NAME.key
 ```
+
+- `--host`: the address to listen on. Without it Quirebook still listens only on `127.0.0.1`.
+  Use the machine's address on a private network (with Tailscale: `tailscale ip -4`).
+- `--allow-host`: the name devices use to reach it (e.g. `myserver.tailnet.ts.net`).
+- `--tls-cert`/`--tls-key`: HTTPS, needed to *run* from other devices (with Tailscale:
+  `tailscale cert NAME`; the name ends up in public certificate logs).
+- Then scan the QR code it prints. For this computer's own browser, run an ordinary
+  `qb serve` alongside it: both share the same data.
+
+The guide has a [step-by-step setup with Tailscale](https://bitnash-labs.github.io/quirebook/12-remote.html#step-by-step-with-tailscale),
+WSL included, and what to do when the phone cannot reach it. On a work computer, ask your IT
+before installing a VPN such as Tailscale.
 
 - Every request not coming from this machine's own browser needs a sign-in. The **access
   key** (`qb remote key`) is only used to sign in: each browser then becomes a **device**
