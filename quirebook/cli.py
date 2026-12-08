@@ -934,7 +934,7 @@ def cmd_serve(args):
         sys.exit("--allow-http-run and --tls-cert/--tls-key go with --remote.")
     scheme = "https" if args.tls_cert else "http"
     if args.remote:
-        key = remote.key()
+        remote.key()                        # make sure there is one
         for h in args.allow_host or []:
             remote.allow_host(h)
         hosts = remote.load()["hosts"]
@@ -943,14 +943,16 @@ def cmd_serve(args):
             print("  Note: listening on this computer only, so no other device can reach it. Add --host with "
                   "this machine's private-network address (with Tailscale: --host \"$(tailscale ip -4)\").")
         print(f"  allowed host names: {', '.join(hosts) or '(none: qb serve --remote --allow-host NAME)'}")
-        for h in hosts:
-            print(f"  sign-in link: {scheme}://{h}:{args.port}/login?key={key}")
         remote.set_serving(scheme, args.port)
-        if hosts:
+        # No key and, unless asked, no QR here: what a start prints ends up in scrollback, logs and
+        # copy-pastes. A one-time QR is made when a device is to be signed in.
+        if hosts and args.qr:
             link = remote.pairing_link()
-            print(f"\n  Or scan this QR code with the device (one-time sign-in, valid {link['minutes']} minutes;"
-                  f" a new one: qb remote qr):")
+            print(f"\n  Scan this QR code with the device (one-time sign-in, valid {link['minutes']} minutes):")
             print(remote.qr_text(link["url"]))
+        elif hosts:
+            print("  To sign in a device: qb remote qr (a one-time QR code), or Machines → Sign in a device "
+                  "with a QR code. The access key: qb remote key.")
         if args.tls_cert:
             print("  Other devices can sign in to read, or to read and run (terminal, starting Claude).")
         elif args.allow_http_run:
@@ -964,7 +966,10 @@ def cmd_serve(args):
         print(f"Quirebook web UI at http://{args.host}:{args.port}")
     tls = {"ssl_certfile": args.tls_cert, "ssl_keyfile": args.tls_key} if args.tls_cert else {}
     uvicorn.run(create_app(remote_mode=args.remote, allow_http_run=args.allow_http_run), host=args.host,
-                port=args.port, log_level="warning", proxy_headers=False, **tls)
+                port=args.port, log_level="warning", proxy_headers=False,
+                # Ctrl+C must stop it even when a device keeps an HTTPS connection open and never
+                # answers the close (phones do): after a few seconds the rest is cut.
+                timeout_graceful_shutdown=3, **tls)
 
 
 # --- parser --------------------------------------------------------------------
@@ -1196,6 +1201,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="host name used to reach this machine (e.g. myserver.tailnet.ts.net)")
     sp.add_argument("--tls-cert", metavar="FILE", help="HTTPS certificate (with --tls-key)")
     sp.add_argument("--tls-key", metavar="FILE", help="HTTPS private key (with --tls-cert)")
+    sp.add_argument("--qr", action="store_true",
+                    help="with --remote: also print a one-time QR code to sign a device in (otherwise: qb remote qr)")
     sp.add_argument("--allow-http-run", action="store_true",
                     help="let devices signed in over plain HTTP run commands too: only on a network "
                          "that is already encrypted (Tailscale, WireGuard, SSH tunnel)")

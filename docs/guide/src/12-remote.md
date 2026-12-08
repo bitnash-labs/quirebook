@@ -28,10 +28,12 @@ The [step-by-step with Tailscale](#step-by-step-with-tailscale) below gets you a
 
 1. **Access key** (`qb remote key`, or **Create key** on Machines): used only to sign in.
 2. Every browser that signs in becomes a **device**, with its own name and token (a cookie). The key does not stay in the browser.
-   - **Easier: a QR code.** `qb serve --remote` prints one at start, `qb remote qr` prints a new one, and
-     **Machines → Sign in a device with a QR code** shows one on screen. Scan it with the phone: it opens the
-     sign-in page with no key to type. The code in it works **once, within 10 minutes**, so a photo of it taken
-     later is useless; it is also cancelled by *Sign all out* and by a new key.
+   - **Easier: a QR code.** `qb remote qr` prints one in the terminal, and **Machines → Sign in a device
+     with a QR code** shows one on screen. Scan it with the phone: it opens the sign-in page with no key to type.
+     The code in it works **once, within 10 minutes**, so a photo of it taken later is useless; it is also
+     cancelled by *Sign all out* and by a new key.
+   - `qb serve --remote` prints neither the key nor a QR code, because what a start prints ends up in
+     scrollback, logs and copy-pastes. Add `--qr` if you want a QR code at start anyway.
 3. When signing in you choose the permission:
    - **read only** (default): sessions, Board, costs;
    - **read and run**: browser terminal, starting Claude and any change. **It needs HTTPS.**
@@ -103,13 +105,19 @@ qb serve --remote --host "$(tailscale ip -4)" --allow-host "$NAME" \
   --tls-cert ~/.config/quirebook/tls/qb.crt --tls-key ~/.config/quirebook/tls/qb.key
 ```
 
-Listening on the Tailscale address only, it cannot be seen from your home or office network. It prints a
-sign-in link and a **QR code**.
+Listening on the Tailscale address only, it cannot be seen from your home or office network.
 
 ### 5. On the phone
 
-Install the Tailscale app, sign in with **the same account**, turn it on, and scan the QR code (or open the link).
-Choose the device's name and *read only* or *read and run*.
+Install the Tailscale app, sign in with **the same account** and turn it on. Then, in another terminal on the
+machine:
+
+```bash
+qb remote qr
+```
+
+Scan the QR code with the phone and choose the device's name and *read only* or *read and run*. You do this
+once per device: it stays signed in as long as you use it at least every 14 days.
 
 ### If the phone cannot reach it
 

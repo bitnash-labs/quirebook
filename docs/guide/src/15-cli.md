@@ -76,6 +76,6 @@
 | `qb continue <id>` | Continue here a session from another machine |
 | `qb team` · `qb team --templates DIR` | Who works on what · shared templates |
 | `qb machine [name]` | This machine's name |
-| `qb serve [--remote --host ADDR --allow-host NAME --tls-cert F --tls-key F]` | Web UI ([remote access](12-remote.md)) |
+| `qb serve [--remote --host ADDR --allow-host NAME --tls-cert F --tls-key F --qr]` | Web UI ([remote access](12-remote.md)) |
 | `qb remote key [--new]` · `qr [HOST]` · `devices` · `revoke ID\|--all` | Key, QR code to sign in a device, devices |
 | `qb remote add NAME URL KEY` · `status` | Other machines |

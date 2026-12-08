@@ -549,7 +549,7 @@ qb serve --remote --host ADDRESS --allow-host NAME --tls-cert NAME.crt --tls-key
 - `--allow-host`: the name devices use to reach it (e.g. `myserver.tailnet.ts.net`).
 - `--tls-cert`/`--tls-key`: HTTPS, needed to *run* from other devices (with Tailscale:
   `tailscale cert NAME`; the name ends up in public certificate logs).
-- Then scan the QR code it prints. For this computer's own browser, run an ordinary
+- Then run `qb remote qr` and scan it with the device. For this computer's own browser, run an ordinary
   `qb serve` alongside it: both share the same data.
 
 The guide has a [step-by-step setup with Tailscale](https://bitnash-labs.github.io/quirebook/12-remote.html#step-by-step-with-tailscale),
@@ -560,8 +560,9 @@ before installing a VPN such as Tailscale.
   key** (`qb remote key`) is only used to sign in: each browser then becomes a **device**
   with its own name and token (HttpOnly, SameSite=Strict cookie; only a hash of it is kept
   on the server), and the key itself never stays in the browser.
-- **QR code sign-in.** `qb serve --remote` also prints a QR code, `qb remote qr [HOST]` prints a new
-  one, and *Machines → Sign in a device with a QR code* shows one in the page. It carries a one-time
+- **QR code sign-in.** `qb remote qr [HOST]` prints a QR code, and *Machines → Sign in a device
+  with a QR code* shows one in the page (`qb serve --remote --qr` prints one at start too; by default
+  the start prints neither QR nor key, since it ends up in scrollback and logs). It carries a one-time
   code instead of the key: it signs in one device, once, within 10 minutes (only its hash is stored;
   *Sign all out* and a new key cancel it). The device still chooses its name and scope.
 - A device signs in to **read only** (sessions, board, costs; the default) or to **read and

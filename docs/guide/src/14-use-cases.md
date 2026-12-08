@@ -62,7 +62,7 @@ The line under the buttons tells you, or a tip on **Costs**.
 
 1. Set up Tailscale and the certificate once ([step by step](12-remote.md#step-by-step-with-tailscale)), then on the server:
    `qb serve --remote --host <tailscale address> --allow-host <tailscale name> --tls-cert … --tls-key …`.
-2. On the phone, with Tailscale on, scan the QR code and choose **read only** to look, or **read and run** to work.
+2. On the server run `qb remote qr`; on the phone, with Tailscale on, scan it and choose **read only** to look, or **read and run** to work.
 3. Open a session and press **▶ Open here**: Claude Code runs on the server, in the phone's browser
    ([Claude Code in the browser](03-sessions.md#claude-code-in-the-browser)).
 4. Or **More → Open here with Remote Control**, which also makes it reachable from the Claude app.
