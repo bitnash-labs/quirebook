@@ -29,6 +29,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .identity import display_name
 from .parser import SessionSummary
 from .tasks import OPEN_STATUSES, State, effective_status, items
 
@@ -338,6 +339,7 @@ def view(sessions: list[SessionSummary], state: State, live: set[str], root_of: 
     now = datetime.now(timezone.utc)
     cols: dict[str, list[dict]] = {c: [] for c in COLUMNS}
     hidden_done = 0
+    names: dict[str, str | None] = {}
     for it in all_items(state):
         if it["col"] == "done" and show_done_days is not None and it["done_at"]:
             try:
@@ -357,7 +359,7 @@ def view(sessions: list[SessionSummary], state: State, live: set[str], root_of: 
             "team": bool(it["team"]),
             "assignee": who("assignee"), "author": who("author"), "updated_by": who("updated_by"),
             "team_sessions": [x for x in team_sessions(it) if x not in sids],
-            "project": Path(it["root"]).name if it["root"] else None,
+            "project": names.setdefault(it["root"], display_name(it["root"])) if it["root"] else None,
             "sessions": [{"session_id": s.session_id, "title": s.title, "last_ts": s.last_ts,
                           "live": s.session_id in live} for s in linked],
             "missing_sessions": len(sids) - len(linked),

@@ -99,6 +99,9 @@ class State:
             );
         """)
         self.db.commit()
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(projects)")}
+        if "moved_to" not in cols:                      # the folder was moved: where it went
+            self.db.execute("ALTER TABLE projects ADD COLUMN moved_to TEXT")
         for old, new in LEGACY_STATUS.items():          # migrate statuses saved in Italian
             self.db.execute("UPDATE session_state SET status = ? WHERE status = ?", (new, old))
         self.db.commit()
@@ -150,8 +153,13 @@ class State:
     # --- registered projects ---------------------------------------------------------
     @_locked
     def register_project(self, root: str, project_id: str, name: str) -> None:
-        self.db.execute("INSERT OR REPLACE INTO projects VALUES (?, ?, ?, ?)",
+        self.db.execute("INSERT OR REPLACE INTO projects (root, project_id, name, created_at) VALUES (?, ?, ?, ?)",
                         (root, project_id, name, _now()))
+        self.db.commit()
+
+    @_locked
+    def set_moved(self, root: str, moved_to: str | None) -> None:
+        self.db.execute("UPDATE projects SET moved_to = ? WHERE root = ?", (moved_to, root))
         self.db.commit()
 
     @_locked

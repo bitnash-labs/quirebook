@@ -17,6 +17,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .identity import display_name
 from .parser import SessionSummary
 from .paths import projects_dir
 
@@ -71,7 +72,7 @@ def overview(sessions: list[SessionSummary], groups: dict[str, list[SessionSumma
         if not ss:
             continue
         cwds = {s.cwd for s in ss if s.cwd}
-        projects.append({"root": root, "name": Path(root).name or root, "sessions": len(ss),
+        projects.append({"root": root, "name": display_name(root), "sessions": len(ss),
                          "cost_usd": sum(s.cost_usd for s in ss),
                          "fixed": fixed_weight(root, cwds)})
     projects.sort(key=lambda p: -p["cost_usd"])
@@ -123,7 +124,7 @@ def advice(sessions: list[SessionSummary], groups: dict[str, list[SessionSummary
         fw = fixed_weight(root, {s.cwd for s in ss if s.cwd})
         if fw["tokens"] >= HEAVY_CLAUDE_MD:
             out.append({"kind": "claude-md", "weight": fw["tokens"] * 50, "root": root,
-                        "title": f"{Path(root).name}: ~{fw['tokens'] // 100 / 10:.1f}k fixed tokens in every request",
+                        "title": f"{display_name(root)}: ~{fw['tokens'] // 100 / 10:.1f}k fixed tokens in every request",
                         "detail": "CLAUDE.md and the memory index go into every request of the project. "
                                   "Move the details into project files that Claude reads only when needed, "
                                   "and keep only the essential rules in CLAUDE.md.",

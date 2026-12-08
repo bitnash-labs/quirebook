@@ -203,12 +203,27 @@ def group(sessions: list[SessionSummary], registered: list[str] = (),
     return groups
 
 
+def grouped(sessions: list[SessionSummary], state) -> dict[str, list[SessionSummary]]:
+    """group() with what this machine knows: the projects initialised, the sessions moved by
+    hand, and the projects whose folder was moved (recognised by their id, see identity.py)."""
+    from .identity import alias, resolve
+    registered = [p["root"] for p in state.registered_projects()]
+    groups = group(sessions, registered, state.assigned())
+    moves = resolve(state, list(groups))
+    if not moves:
+        return groups
+    out: dict[str, list[SessionSummary]] = defaultdict(list)
+    for root, ss in groups.items():
+        out[alias(root, moves)].extend(ss)
+    return out
+
+
 def summary_row(root: str, ss: list[SessionSummary], live: set[str], pending_ids: set[str]) -> dict:
     last = max((s.last_ts for s in ss if s.last_ts), default=None)
-    from .projinit import read_project_meta
-    meta = read_project_meta(root) or {} if Path(root).is_dir() else {}
+    from .identity import display_name, meta as read_meta
+    meta = read_meta(root) or {}
     return {
-        "root": root, "name": meta.get("name") or Path(root).name or root, "exists": Path(root).is_dir(),
+        "root": root, "name": display_name(root), "folder": Path(root).name or root, "exists": Path(root).is_dir(),
         "project_id": meta.get("id"),
         "is_git": git_root(root) is not None if Path(root).is_dir() else False,
         "sessions": len(ss), "live": sum(s.session_id in live for s in ss),
@@ -251,10 +266,10 @@ def detail(root: str, ss: list[SessionSummary], live: set[str], task_views: dict
     if git_root(root):
         branch = subprocess.run(["git", "-C", root, "branch", "--show-current"],
                                 capture_output=True, text=True, timeout=5).stdout.strip() or None
-    from .projinit import read_project_meta
-    meta = read_project_meta(root) or {}
+    from .identity import display_name, meta as read_meta
+    meta = read_meta(root) or {}
     return {
-        "root": root, "name": meta.get("name") or Path(root).name or root, "exists": Path(root).is_dir(),
+        "root": root, "name": display_name(root), "folder": Path(root).name or root, "exists": Path(root).is_dir(),
         "project_id": meta.get("id"), "description": meta.get("description"),
         "template": meta.get("template"),
         "branch": branch, "worktrees": worktrees(root),

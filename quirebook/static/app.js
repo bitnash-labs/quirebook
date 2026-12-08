@@ -10,6 +10,10 @@ const fmtTs = ts => ts ? new Date(ts).toLocaleString("en-GB", {dateStyle: "short
 const fmtDate = ts => ts ? new Date(ts).toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}) : "–";
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const projName = s => s.cwd ? s.cwd.split("/").filter(Boolean).pop() : s.project;
+// a project's display name (from .quirebook/project.json), learnt from the server's answers
+const PNAMES = {};
+const learnNames = m => Object.assign(PNAMES, m || {});
+const pname = root => PNAMES[root] || (root || "").split("/").filter(Boolean).pop() || root;
 const LABELS = {in_progress: "in progress", completed: "completed", blocked: "blocked", abandoned: "abandoned",
                 exploratory: "exploratory", synced: "synced", stale: "needs update", archive_only: "archive only",
                 backlog: "Backlog", todo: "To do", doing: "In progress", done: "Done"};
@@ -353,7 +357,7 @@ async function renderDetail(id) {
       ${s.tag ? `<span class="chip">${esc(s.tag)}</span>` : ""}
       ${s.archive_state && !onlyArch ? `<span>archived</span>` : ""}
       ${s.private ? `<span class="chip" title="Never written to the project's .quirebook/ folder">private</span>` : ""}
-      ${s.assigned_root ? `<span title="Moved by you (only in Quirebook)">in ${esc(s.assigned_root.split("/").pop())}</span>` : ""}
+      ${s.assigned_root ? `<span title="Moved by you (only in Quirebook)">in ${esc(pname(s.assigned_root))}</span>` : ""}
       ${links.map(([lbl, l]) => `<span>${lbl} ${l.title ? `<a class="link" href="#/session/${l.id}">${esc(l.title)}</a>` : `${l.id.slice(0, 8)} (not created)`}</span>`).join("")}
     </div>
     ${whereBox(s)}
@@ -531,6 +535,7 @@ async function viewTasks(asTab = false, opts = {}) {
 // ============================================================ PROJECTS
 async function viewProjects(root) {
   const rows = await api(`/api/project-groups?all=${S.projAll}`);
+  learnNames(Object.fromEntries(rows.map(r => [r.root, r.name])));
   const explicit = !!root;
   if (!root && rows.length) root = rows[0].root;
   $("#app").innerHTML = `<div class="split ${explicit ? "has-detail" : ""}"><section class="listcol">
@@ -553,7 +558,7 @@ async function viewProjects(root) {
       ${d.exists ? `<button data-act="new-in" data-cwd="${esc(d.root)}">+ New session here</button>` : ""}</div>
     <div class="meta mono">${esc(d.root)}</div>
     ${d.description ? `<p style="margin:8px 0 0">${esc(d.description)}</p>` : ""}
-    <div class="meta">${d.project_id ? `project ${esc(d.project_id.slice(0, 8))}${d.template ? " · template " + esc(d.template) : ""}`
+    <div class="meta">${d.project_id ? `project ${esc(d.project_id.slice(0, 8))}${d.template ? " · template " + esc(d.template) : ""} · <a class="link" data-act="proj-rename" data-root="${esc(d.root)}" data-name="${esc(d.name)}">rename</a>`
       : d.exists ? `not initialised with Quirebook · <a class="link" data-act="init" data-dir="${esc(d.root)}">initialise</a> (only adds the missing files)` : ""}</div>
     ${d.conflicts.length ? `<div class="box ${d.conflicts.some(c => c.level === "high") ? "danger" : "info"}">
       <b>Files modified by multiple sessions</b> <span class="meta">(it only sees Edit/Write, not changes via Bash)</span>
@@ -891,6 +896,13 @@ async function act(name, d) {
       }
       case "handoff": return openNew(await api(`/api/sessions/${d.id}/handoff`));
       case "new-in": $("#nCwd").value = d.cwd; return openNew();
+      case "proj-rename": {
+        const name = await ask({title: "Rename the project", ok: "Rename", input: {label: "Name", value: d.name},
+          html: `<p>The name is kept in <span class="mono">.quirebook/project.json</span>: it travels with git, so your team sees it too. The folder is not touched.</p>`});
+        if (!name || name === d.name) return;
+        const r = await post("/api/project/name", {root: d.root, name});
+        PNAMES[d.root] = r.name; toast(`Renamed to ${r.name}`); return refreshCurrent();
+      }
       case "complete":
         await post(`/api/sessions/${d.id}/status`, {status: "completed"}); toast("Marked as completed"); return refreshCurrent();
       case "aadd": {
@@ -1039,7 +1051,7 @@ async function viewReorg() {
       trash: `<button class="small" data-act="reorg-trash" data-i="${i}">${REORG[x.kind].btn}</button>`,
       archive: `<button class="small" data-act="reorg-archive" data-i="${i}">Archive them</button>`,
       summarize: `<button class="small" data-act="reorg-summarize" data-i="${i}">Summarise them (haiku)</button>`,
-      assign: `<button class="small primary" data-act="reorg-assign" data-id="${one.session_id}" data-root="${esc(x.target || "")}">Move to ${esc((x.target || "").split("/").pop())}</button>`,
+      assign: `<button class="small primary" data-act="reorg-assign" data-id="${one.session_id}" data-root="${esc(x.target || "")}">Move to ${esc(pname(x.target || ""))}</button>`,
       close_or_handoff: `<button class="small" data-act="complete" data-id="${one.session_id}">✓ Completed</button>
         <button class="small" data-act="reorg-abandon" data-id="${one.session_id}">Abandoned</button>
         <button class="small" data-act="handoff" data-id="${one.session_id}">↪ Continue in a new session</button>`,
@@ -1229,7 +1241,7 @@ async function openPalette() {
   $("#kIn").value = ""; kSel = 0;
   $("#kDlg").showModal(); $("#kIn").focus();
   if (!S.sessions.length) loadSessions().then(paletteList).catch(() => {});
-  if (!kProjects) api("/api/project-groups").then(r => { kProjects = r; paletteList(); }).catch(() => {});
+  if (!kProjects) api("/api/project-groups").then(r => { kProjects = r; learnNames(Object.fromEntries(r.map(x => [x.root, x.name]))); paletteList(); }).catch(() => {});
   paletteList();
 }
 function paletteList() {
@@ -1417,6 +1429,7 @@ function boardCard(c) {
 async function viewBoard() {
   if (S.boardTab === "sessions") return viewTasks(true);
   const v = boardData = await api(`/api/board?all_done=${S.boardAllDone}`);
+  learnNames(v.project_names);
   const hasCards = v.columns.some(col => col.key !== "done" && col.cards.length);
   if (!S.boardTab && !hasCards) return viewTasks(true, {emptyBoard: true, proposals: v.proposals.length});
   const proj = S.boardProject;
@@ -1432,14 +1445,14 @@ async function viewBoard() {
       <div class="tabs" role="tablist" style="margin:0 0 0 12px;border:0"><button class="sel" data-btab="board">Board</button><button data-btab="sessions">By session</button></div>
       <span class="spacer"></span>
       <div class="seg" role="group" aria-label="Group by"><button data-bgroup="columns" class="${people ? "" : "sel"}">Columns</button><button data-bgroup="people" class="${people ? "sel" : ""}" title="One lane per person: who is doing what">People</button></div>
-      <select id="bProj" aria-label="Project"><option value="">All projects</option>${projs.map(p => `<option value="${esc(p)}" ${p === proj ? "selected" : ""}>${esc(p.split("/").pop())}</option>`).join("")}</select>
+      <select id="bProj" aria-label="Project"><option value="">All projects</option>${projs.map(p => `<option value="${esc(p)}" ${p === proj ? "selected" : ""}>${esc(pname(p))}</option>`).join("")}</select>
       <button class="primary" data-bnew="backlog">+ New card</button></div>
     <div class="meta">${anyTeam
       ? "Your cards and your team's: <b>team</b> cards are synced with the people of their project, the others only you see. Drag cards between columns (and lanes, to give a card to someone); ▶ Start opens Claude on a card."
       : "Your work, fed by your sessions: accept the proposals, drag cards between columns, ▶ Start opens Claude on a card. In a shared project you can put cards on the team board."}</div>
     ${props.length ? `<details class="card proposals" ${S.propsOpen ? "open" : ""}><summary><b>${plural(props.length, "proposal", "proposals")}</b> from the open steps of your sessions</summary>
       ${Object.values(bySession).map(ps => `<div class="psess"><a class="link" href="#/session/${esc(ps[0].session_id)}">${esc(ps[0].session_title)}</a>
-        ${ps[0].root ? `<span class="meta"> · ${esc(ps[0].root.split("/").pop())}</span>` : ""}
+        ${ps[0].root ? `<span class="meta"> · ${esc(pname(ps[0].root))}</span>` : ""}
         ${ps.map(p => `<div class="prow"><span class="grow">${esc(p.text)}</span>
           <button class="small" data-baccept="${esc(p.key)}" data-sid="${esc(p.session_id)}" data-col="backlog">+ Backlog</button>
           <button class="small" data-baccept="${esc(p.key)}" data-sid="${esc(p.session_id)}" data-col="todo">+ To do</button>
@@ -1477,7 +1490,7 @@ function boardLanes(v, inProj, proj) {
   const overFor = cards => {        // per project: in progress over the team's limit
     const per = {};
     cards.filter(c => c.col === "doing" && c.team).forEach(c => per[c.root] = (per[c.root] || 0) + 1);
-    return Object.entries(per).filter(([r, n]) => limitOf(r) && n > limitOf(r)).map(([r]) => r.split("/").pop());
+    return Object.entries(per).filter(([r, n]) => limitOf(r) && n > limitOf(r)).map(([r]) => pname(r));
   };
   const head = `<div class="lhead"></div>` + v.columns.map(col => `<div class="lhead"><b>${esc(col.label)}</b></div>`).join("");
   const rows = lanes.map(l => {
@@ -1532,7 +1545,7 @@ function boardDnD() {
 async function openCard(id) {
   const c = boardData?.columns.flatMap(x => x.cards).find(x => x.id === id);
   if (!c) return;
-  const projOpts = `<option value="">No project</option>` + boardData.projects.map(p => `<option value="${esc(p)}" ${p === c.root ? "selected" : ""}>${esc(p.split("/").pop())}</option>`).join("");
+  const projOpts = `<option value="">No project</option>` + boardData.projects.map(p => `<option value="${esc(p)}" ${p === c.root ? "selected" : ""}>${esc(pname(p))}</option>`).join("");
   const tp = c.root ? boardData.team_projects?.[c.root] : null;
   const res = await ask({title: c.team ? "Team card" : "Card", ok: "Save", html: `
     <label class="f">Title</label><input id="cTitle" value="${esc(c.title)}" style="width:100%">
@@ -1571,7 +1584,7 @@ async function openCard(id) {
 }
 
 async function newCard(col) {
-  const projOpts = `<option value="">No project</option>` + (boardData?.projects || []).map(p => `<option value="${esc(p)}" ${p === S.boardProject ? "selected" : ""}>${esc(p.split("/").pop())}</option>`).join("");
+  const projOpts = `<option value="">No project</option>` + (boardData?.projects || []).map(p => `<option value="${esc(p)}" ${p === S.boardProject ? "selected" : ""}>${esc(pname(p))}</option>`).join("");
   const teamBox = () => {
     const tp = boardData?.team_projects?.[$("#cRoot").value];
     $("#cTeamRow").innerHTML = tp?.shareable ? `<label class="check"><input type="checkbox" id="cTeam" ${tp.default_team ? "checked" : ""}><span>On the team board <span class="meta">(the people of the project see it)</span></span></label>` : "";

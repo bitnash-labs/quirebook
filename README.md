@@ -83,6 +83,7 @@ Also worth knowing:
 | `qb init --list` | list the project templates |
 | `qb projects [--all]` | projects with open sessions, pending tasks, costs (`--all`: also those with memory only) |
 | `qb project <name>` | sessions per folder/worktree, conflicts, shared CLAUDE.md and memory |
+| `qb project <name> --rename NAME` | change an initialised project's display name (kept in `.quirebook/project.json`) |
 | `qb handoff <id> [--show\|--dry-run\|--bg] [-m "instructions"] [--close-parent]` | continue in a new session with the previous one's context |
 | `qb retention` / `qb retention set 3650` | Claude Code retention days and upcoming expiries |
 | `qb archive add <id>…\|--all` / `ls` / `sync` | safety copies outside ~/.claude |
@@ -381,6 +382,23 @@ the `CLAUDE.md` files and the automatic memory (`~/.claude/projects/<folder>/mem
   transcripts; `--all` also shows those projects (the path is reconstructed from the encoded
   name by looking for it on disk).
 
+### Name and identity
+
+By default a project is its folder, and its name is the folder's name: nothing to set up.
+Once initialised (`qb init`), the id in `.quirebook/project.json` is what identifies it:
+
+- **name**: the one in `project.json`, which you can change with `qb project <name> --rename "New name"`
+  or with *rename* on the project page. It travels with git, so the team sees the same name;
+  the folder is not touched. `qb project` also finds a project by this name;
+- **moved or renamed folder**: Quirebook recognises the project by its id in the new place.
+  The sessions started in the old folder join it, and the board cards, the sessions you moved
+  by hand and your personal sharing settings follow it to the new path. It counts as a move
+  only when the old folder no longer exists and the id is in exactly one existing folder:
+  two copies of the same project are left alone.
+
+Claude Code's own memory (`~/.claude/projects/<folder>/memory/`) is tied to the folder: after a
+move, Claude starts a new memory there. The old one is still shown in the project's shared context.
+
 ## Context handoff
 
 `qb handoff <id>` (or **↪ Continue in new session** in the web UI) creates a new
@@ -626,6 +644,7 @@ quirebook/actions.py   rename, tag, new session, resume, templates
 quirebook/summarizer.py summaries with claude -p (transcript, schema, incremental)
 quirebook/tasks.py     pending tasks, manual status, ticked steps, notes
 quirebook/projects.py  projects: git root/worktree, shared context, conflicts
+quirebook/identity.py  project identity: display name, moved folders recognised by the project id
 quirebook/costs.py     costs, context weight, tips
 quirebook/claude_status.py  plan limits, activity and settings from Claude Code's local caches
 quirebook/board.py   the board: cards, proposals from the summaries, start, suggested moves

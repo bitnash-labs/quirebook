@@ -580,8 +580,7 @@ def _project_data(args):
     live = trash.live_session_ids()
     views = {s.session_id: tasks.task_view(s, state) for s in sessions}
     pending_ids = {k for k, v in views.items() if v["status"] in tasks.OPEN_STATUSES}
-    registered = [p["root"] for p in state.registered_projects()]
-    return projects.group(sessions, registered, state.assigned()), live, views, pending_ids
+    return projects.grouped(sessions, state), live, views, pending_ids
 
 
 def cmd_handoff_estimate(args):
@@ -636,17 +635,18 @@ def cmd_costs(args):
     tips = costs.advice(sessions, groups, {k: v["status"] for k, v in views.items()})
     print(f"\nTIPS ({len(tips)})")
     for t in tips[: args.limit]:
-        ref = t.get("session_id", "")[:8] or Path(t.get("root", "")).name
+        ref = t.get("session_id", "")[:8] or Path(t.get("root", "")).name   # the folder: what qb project accepts
         print(f"  • {t['title']}  [{ref}]\n    {t['detail']}")
     if not tips:
         print("  Nothing to report.")
 
 
 def find_project(groups: dict, ref: str) -> str:
+    from .identity import display_name
     ref_l = ref.lower().rstrip("/")
     for pick in (lambda r: r.lower() == ref_l or str(Path(ref).expanduser().resolve()) == r,
-                 lambda r: Path(r).name.lower() == ref_l,
-                 lambda r: ref_l in r.lower()):
+                 lambda r: Path(r).name.lower() == ref_l or (display_name(r) or "").lower() == ref_l,
+                 lambda r: ref_l in r.lower() or ref_l in (display_name(r) or "").lower()):
         hits = [r for r in groups if pick(r)]
         if len(hits) == 1:
             return hits[0]
@@ -678,6 +678,13 @@ def cmd_project(args):
     from . import projects
     groups, live, views, _ = _project_data(args)
     root = find_project(groups, args.project)
+    if args.rename is not None:
+        from . import identity
+        try:
+            print(f"Renamed to «{identity.rename(root, args.rename)}» (in .quirebook/project.json; the folder is untouched)")
+        except (ValueError, LookupError) as e:
+            sys.exit(str(e))
+        return
     d = projects.detail(root, groups[root], live, views)
     print(f"\033[1m{d['name']}\033[0m  {d['root']}" + (f"  (branch {d['branch']})" if d["branch"] else ""))
     if len(d["worktrees"]) > 1:
@@ -1028,6 +1035,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("project", help="details of a project")
     sp.add_argument("project", help="name, part of the name or path")
+    sp.add_argument("--rename", metavar="NAME",
+                    help="change the project's display name (initialised projects: kept in .quirebook/project.json)")
     sp.set_defaults(func=cmd_project)
 
     sp = sub.add_parser("costs", help="costs, context and tips to spend less")

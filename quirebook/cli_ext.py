@@ -13,8 +13,7 @@ def _cli():
 
 def _groups(idx, state):
     from . import projects
-    registered = [p["root"] for p in state.registered_projects()]
-    return projects.group(idx.all(), registered, state.assigned())
+    return projects.grouped(idx.all(), state)
 
 
 def _root_of(arg: str | None, groups: dict) -> str:

@@ -135,6 +135,11 @@ class ShareIn(BaseModel):
     policy: str | None = None      # review (default) | auto
 
 
+class RenameIn(BaseModel):
+    root: str
+    name: str
+
+
 class TeamIn(BaseModel):
     root: str
     share_policy: str | None = None
@@ -700,8 +705,7 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         live = trash.live_session_ids()
         views = {s.session_id: tasks.task_view(s, state) for s in ss}
         pending_ids = {k for k, v in views.items() if v["status"] in tasks.OPEN_STATUSES}
-        registered = [p["root"] for p in state.registered_projects()]
-        return projects, projects.group(ss, registered, state.assigned()), live, views, pending_ids
+        return projects, projects.grouped(ss, state), live, views, pending_ids
 
     @app.get("/api/claude-status")
     def claude_status():
@@ -989,8 +993,7 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
 
     def _groups():
         from . import projects
-        registered = [p["root"] for p in state.registered_projects()]
-        return projects.group(idx.all(), registered, state.assigned())
+        return projects.grouped(idx.all(), state)
 
     net_again: set[str] = set()
 
@@ -1105,6 +1108,15 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
                               for s in knowledge.to_review(root, groups[root], state)],
                 "private": [s.session_id for s in groups[root] if s.session_id in private]}
 
+    @app.post("/api/project/name")
+    def project_rename(body: RenameIn):
+        from . import identity
+        _project_root_or_404(body.root)
+        try:
+            return {"name": identity.rename(body.root, body.name)}
+        except (ValueError, LookupError) as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/api/project/team")
     def project_team(body: TeamIn):
         from . import knowledge
@@ -1129,8 +1141,7 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
 
     def _root_of(s) -> str | None:
         from . import projects
-        registered = [p["root"] for p in state.registered_projects()]
-        for root, ss in projects.group([s], registered, state.assigned()).items():
+        for root, ss in projects.grouped([s], state).items():
             return root
         return None
 
@@ -1213,8 +1224,7 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         from . import board, projects
         idx.refresh()
         ss = idx.all()
-        registered = [p["root"] for p in state.registered_projects()]
-        root_of = {s.session_id: root for root, group in projects.group(ss, registered, state.assigned()).items()
+        root_of = {s.session_id: root for root, group in projects.grouped(ss, state).items()
                    for s in group}
         return board, ss, root_of
 
@@ -1249,6 +1259,8 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         from .archive import settings
         v["wip_limit"] = settings().get("wip_limit", 3)
         v["projects"] = sorted(set(projects_) | {c["root"] for col in v["columns"] for c in col["cards"] if c["root"]})
+        from .identity import display_name
+        v["project_names"] = {r: display_name(r) for r in v["projects"]}
         return teamboard.decorate(v, state)
 
     def _board_call(fn, *a, **kw):
