@@ -661,9 +661,11 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         for v in views:
             s = next(x for x in ss if x.session_id == v["session_id"])
             v["resume_command"] = actions.resume_command(s)
+        shown = {v["session_id"] for v in views}
         return {"pending": views,
-                "needs_summary": [{"session_id": s.session_id, "title": s.title,
-                                   "stale": bool(s.ai_summary)}
+                "needs_summary": [{"session_id": s.session_id, "title": s.title, "stale": bool(s.ai_summary),
+                                   "cwd": s.cwd, "project": s.project, "last_ts": s.last_ts,
+                                   "n_prompts": s.n_prompts, "listed": s.session_id in shown}
                                   for s in tasks.needs_summary(ss)]}
 
     @app.post("/api/sessions/{ref}/items/{key}")

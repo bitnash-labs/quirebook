@@ -112,15 +112,19 @@ Also worth knowing:
 
 `qb serve` opens an interface at http://127.0.0.1:8765 with:
 
-- **Today**: open sessions, what to resume (with the next step), this week's costs and
-  what to fix (missing summaries, expiries, archive-only sessions, trash);
+- **Today**: open sessions, what to resume (with the next step), what you spent in the last
+  7 days (as on **Costs**) and what to fix (missing summaries, expiries, archive-only
+  sessions, trash);
 - **Sessions**: list with filters (project, status, tag) and a detail view with the main actions at
   the top (**▶ Resume**, **↪ Continue in new session**), the summary with tickable steps and a
   note, the conversation in markdown with tools grouped, and the rarer actions in the *More* menu;
-- **Tree**: families of related sessions (also in each session detail, under *Family*);
-- **Pending**, **Projects** (with *Sharing*: other machines, people, “Continue here”),
-  **Costs**, **Tidy up**, **Machines** (this one, remote access, other servers, team
-  templates), **Archive** (with retention), **Trash**.
+- **Board**: your cards; while it has none it opens *By session*, the work left in your
+  sessions, with the sessions whose summary is missing listed apart under *To summarise*
+  (the badge counts the sessions with open steps);
+- **Projects** (with *Sharing*: other machines, people, “Continue here”) and **Costs**;
+- under **More**: **Tree** (families of related sessions, also in each session detail),
+  **Tidy up**, **Usage**, **Machines** (this one, remote access, other servers, team
+  templates, where your data goes), **Archive** (with retention), **Trash**.
 
 Every view has its own address (e.g. `#/session/<id>`), so it can be reloaded and bookmarked.
 The page refreshes itself every 30 seconds.

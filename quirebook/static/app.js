@@ -118,7 +118,10 @@ async function render() {
   const r = route();
   if (r.view !== "term") detachTerm();
   const navKey = {session: "sessions", project: "projects"}[r.view] || r.view;
-  $$("#nav a").forEach(a => a.classList.toggle("sel", a.dataset.nav === navKey));
+  $$("#nav a, .navmore a").forEach(a => a.classList.toggle("sel", a.dataset.nav === navKey));
+  const inMore = $(`.navmore a[data-nav="${CSS.escape(navKey)}"]`);   // a page of "More": its name on the button
+  $("#navMoreBtn").textContent = (inMore ? inMore.textContent : "More") + " ▾";
+  $("#navMoreBtn").classList.toggle("sel", !!inMore);
   closeMenus();
   try {
     if (r.view === "home") await viewHome();
@@ -142,7 +145,9 @@ async function refreshBadge(tasks) {
   try {
     const t = tasks || await api("/api/tasks");
     const n = t.pending.filter(x => x.status !== "abandoned").length;
+    const todo = t.needs_summary.filter(x => !x.listed).length;
     const b = $("#taskCount"); b.textContent = n; b.hidden = !n;
+    b.title = `${plural(n, "session", "sessions")} with open steps` + (todo ? ` (+${todo} to summarise)` : "");
   } catch (e) {}
 }
 const projOfTask = t => t.cwd ? t.cwd.split("/").filter(Boolean).pop() : t.project;
@@ -192,7 +197,7 @@ async function viewHome() {
   if (!health.ok) attention.push(`<div class="list-row"><div class="grow"><b>Claude Code's session format seems to have changed</b>
       <div class="meta">${health.problems.map(esc).join(" · ")}. Titles, prompts, costs or summaries may be incomplete: update Quirebook (details: <code>qb doctor</code>).</div></div></div>`);
   if (tasks.needs_summary.length) attention.push(`<div class="list-row"><div class="grow"><b>${plural(tasks.needs_summary.length, "session", "sessions")} without an up-to-date summary</b>
-      <div class="meta">Without a summary they don't show up among pending tasks and search finds less.</div></div>
+      <div class="meta">What is left in them is not known yet: they are listed on the Board under <i>To summarise</i>, and search finds less.</div></div>
       <button data-act="bulk-summary">Summarise (haiku)</button></div>`);
   if (expiring.length) attention.push(`<div class="list-row"><div class="grow"><b>${plural(expiring.length, "session expires", "sessions expire")} within 30 days</b>
       <div class="meta">Claude Code will delete them if they aren't used: archive them to keep them.</div></div><a class="link" href="#/archive">View</a></div>`);
@@ -211,7 +216,7 @@ async function viewHome() {
         <div class="row" style="gap:6px;flex-wrap:nowrap"><span class="chip status ${stClass(t.status)}">${esc(label(t.status))}</span>
           <a class="link ellipsis" href="#/session/${t.session_id}"><b>${esc(t.title)}</b></a></div>
         <div class="meta ellipsis">${esc(projOfTask(t))} · ${ago(t.last_ts)} · ${plural(t.open_items, "open step", "open steps")}</div>
-        ${next ? `<div class="ellipsis" style="font-size:13px">→ ${esc(next.text)}</div>` : ""}</div>
+        ${next ? `<div class="next-step">→ ${esc(next.text)}</div>` : ""}</div>
         <button class="small" data-act="handoff" data-id="${t.session_id}" title="New session that starts from the summary and the open steps">↪ Continue</button></div>`;
   };
   $("#app").innerHTML = `<div class="page">
@@ -221,7 +226,8 @@ async function viewHome() {
       <div class="kpi click" data-go="#/sessions"><b>${live.length}</b><span>${live.length === 1 ? "session" : "sessions"} open now</span></div>
       <div class="kpi click" data-go="#/tasks"><b>${tasks.pending.length}</b><span>pending · ${plural(openItems, "step", "steps")}</span></div>
       <div class="kpi click" data-go="#/sessions"><b>${recent.length}</b><span>active in the last 7 days</span></div>
-      <div class="kpi"><b>${fmtUsd(recent.reduce((a, s) => a + s.cost_usd, 0))}</b><span>cost of this week's sessions</span></div>
+      <div class="kpi click" data-go="#/costs" title="Whole cost of each session whose last activity was in the last 7 days, as on the Costs page"><b>${fmtUsd(ss
+        .filter(s => (s.n_prompts > 0 || s.cost_usd > 0) && s.last_ts && new Date(s.last_ts) > week).reduce((a, s) => a + s.cost_usd, 0))}</b><span>spent · last 7 days</span></div>
     </div>
     ${attention.length ? `<div class="card" style="margin-bottom:16px"><h2>Needs attention</h2>${attention.join("")}</div>` : ""}
     <div class="grid2">
@@ -473,11 +479,14 @@ async function jumpToPrompt(n) {
 }
 
 // ============================================================ PENDING
-async function viewTasks(asTab = false) {
+async function viewTasks(asTab = false, opts = {}) {
   const r = await api(`/api/tasks?abandoned=${S.taskAbandoned}`);
   refreshBadge(S.taskAbandoned ? null : r);
-  const projs = [...new Set(r.pending.map(projOfTask))].sort();
+  const unlisted = r.needs_summary.filter(t => !t.listed);
+  const projs = [...new Set([...r.pending, ...unlisted].map(projOfTask))].sort();
   const list = r.pending.filter(t => !S.taskProject || projOfTask(t) === S.taskProject);
+  const toSum = unlisted.filter(t => !S.taskProject || projOfTask(t) === S.taskProject)
+    .sort((a, b) => (b.last_ts || "").localeCompare(a.last_ts || ""));
   const item = (t, i) => `<label class="check ${i.done ? "done" : ""}"><input type="checkbox" data-item="${i.key}" data-sid="${t.session_id}" ${i.done ? "checked" : ""}>
       ${i.kind === "question" ? `<span class="q" title="open question">?</span>` : ""}<span>${esc(i.text)}</span></label>`;
   $("#app").innerHTML = `<div class="page tasks-page">
@@ -487,8 +496,16 @@ async function viewTasks(asTab = false) {
       <span class="spacer"></span>
       <select id="tProj" aria-label="Project"><option value="">All projects</option>${projs.map(p => `<option ${p === S.taskProject ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
       <label class="meta row" style="gap:4px"><input type="checkbox" id="tAband" ${S.taskAbandoned ? "checked" : ""}> abandoned</label></div>
-    ${r.needs_summary.length ? `<div class="box info row"><span><b>${plural(r.needs_summary.length, "session", "sessions")}</b> without an up-to-date summary ${r.needs_summary.length === 1 ? "doesn't appear" : "don't appear"} here.</span>
-      <span class="spacer"></span><button class="primary" data-act="bulk-summary">Summarise (haiku)</button></div>` : ""}
+    ${opts.emptyBoard ? `<div class="box info row"><span>Your board has no cards yet: here is the work left in your sessions.${opts.proposals
+        ? ` Its ${plural(opts.proposals, "open step", "open steps")} can become cards on the board.` : ""}</span>
+      <span class="spacer"></span><button data-btab="board">Open the board</button></div>` : ""}
+    ${toSum.length ? `<div class="card to-summarise"><div class="row"><b>To summarise</b>
+        <span class="meta">${plural(toSum.length, "session", "sessions")} without an up-to-date summary: what is left in ${toSum.length === 1 ? "it is" : "them is"} not known yet</span>
+        <span class="spacer"></span><button class="small primary" data-act="bulk-summary">Summarise all (haiku)</button></div>
+      ${toSum.slice(0, S.sumAll ? 500 : 8).map(t => `<div class="row tsrow"><a class="link grow ellipsis" href="#/session/${esc(t.session_id)}">${esc(t.title)}</a>
+          <span class="meta">${esc(projOfTask(t))} · ${ago(t.last_ts)} · ${t.stale ? "summary out of date" : "no summary"}</span>
+          <button class="small" data-act="summarize" data-id="${esc(t.session_id)}">Summarise</button></div>`).join("")}
+      ${toSum.length > 8 && !S.sumAll ? `<a class="link" data-act="sum-all">Show all ${toSum.length}</a>` : ""}</div>` : ""}
     <div style="margin-top:14px">${list.map(t => {
       const steps = t.items.filter(i => i.kind === "step"), qs = t.items.filter(i => i.kind === "question");
       return `<div class="card" style="${t.status === "blocked" ? "border-left:4px solid var(--danger)" : ""}">
@@ -506,7 +523,7 @@ async function viewTasks(asTab = false) {
           <span class="spacer"></span>
           <button class="ghost" data-act="complete" data-id="${t.session_id}">✓ Mark as completed</button></div>
       </div>`;
-    }).join("") || `<div class="empty">Nothing pending</div>`}</div></div>`;
+    }).join("") || `<div class="empty">${toSum.length ? "Nothing pending among the summarised sessions" : "Nothing pending"}</div>`}</div></div>`;
   $("#tProj").onchange = e => { S.taskProject = e.target.value; viewTasks(true); };
   $("#tAband").onchange = e => { S.taskAbandoned = e.target.checked; viewTasks(true); };
 }
@@ -1172,6 +1189,7 @@ const ACT2 = {
     if (!await ask({title: "Sign out every device?", ok: "Sign all out", danger: true, html: "<p>They will all have to sign in again. The key does not change.</p>"})) return;
     const r = await post("/api/remote-access/devices/revoke-all"); toast(`${plural(r.revoked.length, "device", "devices")} signed out`); return render();
   },
+  async "sum-all"() { S.sumAll = true; return render(); },
   async "sign-out"() {
     await post("/logout"); location.href = "/login";
   },
@@ -1350,7 +1368,7 @@ async function viewUsage() {
 
 // ============================================================ BOARD (cards fed by the sessions)
 S.boardProject = S.boardProject || "";
-S.boardTab = S.boardTab || "board";
+S.boardTab = S.boardTab || null;          // null: the board if it has cards, else By session
 S.boardGroup = localStorage.getItem("quirebook.boardGroup") || "columns";   // columns | people
 S.boardAllDone = false;
 let boardData = null;
@@ -1399,6 +1417,8 @@ function boardCard(c) {
 async function viewBoard() {
   if (S.boardTab === "sessions") return viewTasks(true);
   const v = boardData = await api(`/api/board?all_done=${S.boardAllDone}`);
+  const hasCards = v.columns.some(col => col.key !== "done" && col.cards.length);
+  if (!S.boardTab && !hasCards) return viewTasks(true, {emptyBoard: true, proposals: v.proposals.length});
   const proj = S.boardProject;
   const inProj = c => !proj || c.root === proj;
   const projs = v.projects;
@@ -1834,7 +1854,8 @@ $("#q").addEventListener("input", () => {
   qTimer = setTimeout(async () => {
     S.q = $("#q").value.trim();
     const r = route();
-    if (r.view !== "sessions" && r.view !== "session") go("#/sessions");
+    const listHidden = r.view === "session" && matchMedia("(max-width: 1000px)").matches;   // only the detail is shown
+    if ((r.view !== "sessions" && r.view !== "session") || listHidden) go("#/sessions");
     else renderList(r.arg);
   }, 200);
 });

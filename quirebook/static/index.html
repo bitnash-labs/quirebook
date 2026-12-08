@@ -21,15 +21,19 @@
   <nav id="nav">
     <a href="#/" data-nav="home">Today</a>
     <a href="#/sessions" data-nav="sessions">Sessions</a>
-    <a href="#/tree" data-nav="tree">Tree</a>
     <a href="#/tasks" data-nav="tasks">Board<span class="badge" id="taskCount" hidden></span></a>
     <a href="#/projects" data-nav="projects">Projects</a>
     <a href="#/costs" data-nav="costs">Costs</a>
-    <a href="#/reorg" data-nav="reorg">Tidy up</a>
-    <a href="#/machines" data-nav="machines">Machines</a>
-    <a href="#/archive" data-nav="archive">Archive</a>
-    <a href="#/trash" data-nav="trash">Trash</a>
   </nav>
+  <div class="menu navmore"><button class="ghost" data-act="menu" id="navMoreBtn" aria-haspopup="true">More ▾</button>
+    <div class="menu-pop" hidden>
+      <a href="#/tree" data-nav="tree">Tree</a>
+      <a href="#/reorg" data-nav="reorg">Tidy up</a>
+      <a href="#/usage" data-nav="usage">Usage</a>
+      <a href="#/machines" data-nav="machines">Machines</a>
+      <a href="#/archive" data-nav="archive">Archive</a>
+      <a href="#/trash" data-nav="trash">Trash</a>
+    </div></div>
   <span class="spacer"></span>
   <input id="q" type="search" placeholder="Search sessions…  /" aria-label="Search sessions">
   <a id="usageChip" class="usage-chip" href="#/usage" hidden></a>
