@@ -18,6 +18,25 @@ from .index import Index, search
 from .parser import timeline
 
 STATIC = Path(__file__).parent / "static"
+
+
+def _page() -> str:
+    """index.html with the scripts' and styles' content hash in their URLs: an update is
+    picked up at once, otherwise the browser may keep them in its cache."""
+    import hashlib
+    v = {n: hashlib.sha256((STATIC / n).read_bytes()).hexdigest()[:10] for n in ("app.js", "app.css")}
+    return (STATIC / "index.html").read_text().replace("{{v_js}}", v["app.js"]).replace("{{v_css}}", v["app.css"])
+
+
+def csp(host: str | None) -> str:
+    """Scripts only from Quirebook's own files: injected HTML cannot run any. Inline styles
+    stay allowed (style attributes, xterm); the websocket of the terminals is same-origin."""
+    import re
+    ok = bool(host) and re.fullmatch(r"[A-Za-z0-9.\-]+(:\d{1,5})?|\[[0-9A-Fa-f:.]+\](:\d{1,5})?", host)
+    ws = f" ws://{host} wss://{host}" if ok else ""
+    return ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; font-src 'self' data:; connect-src 'self'" + ws + "; "
+            "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'")
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 
 
@@ -249,10 +268,18 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
     def _host_ok(host_header: str | None) -> bool:
         return remote.host_ok(host_header, remote_mode)
 
+    def _peer(conn) -> tuple[str | None, int | None, int | None]:
+        server = conn.scope.get("server") or (None, None)
+        return (conn.client.host if conn.client else None, conn.client.port if conn.client else None,
+                server[1] if len(server) > 1 else None)
+
+    def _is_local(conn) -> bool:
+        return remote.is_local(conn.headers.get("host"), *_peer(conn))
+
     def _access(conn) -> dict | None:
-        client = conn.client.host if conn.client else None
+        client, cport, sport = _peer(conn)
         return remote.access(conn.headers, conn.cookies, client, remote_mode,
-                             conn.url.scheme in ("https", "wss"), allow_http_run)
+                             conn.url.scheme in ("https", "wss"), allow_http_run, cport, sport)
 
     def _run_ok(request: Request) -> bool:
         return request.url.scheme == "https" or allow_http_run
@@ -300,8 +327,8 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         resp = await call_next(request)
         h = resp.headers
         h["X-Frame-Options"] = "DENY"                     # no clickjacking from other sites
-        h["Content-Security-Policy"] = ("frame-ancestors 'none'; base-uri 'none'; "
-                                        "object-src 'none'; form-action 'self'")
+        host = request.headers.get("host")
+        h["Content-Security-Policy"] = csp(host if host and _host_ok(host) else None)
         h["X-Content-Type-Options"] = "nosniff"
         h["Referrer-Policy"] = "no-referrer"               # the sign-in link carries the key
         if request.url.path.startswith("/api/") or request.url.path == "/login":
@@ -320,7 +347,7 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
 
     @app.get("/")
     def home():
-        return FileResponse(STATIC / "index.html")
+        return HTMLResponse(_page())
 
     @app.get("/login")
     def login_page(request: Request, key: str = ""):
@@ -1380,14 +1407,12 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
 
     # --- other machines (remote) ----------------------------------------------------------
     def _local_only(request: Request):
-        client = request.client.host if request.client else None
-        if not remote.is_local(request.headers.get("host"), client):
+        if not _is_local(request):
             raise HTTPException(403, "Only from this machine's own browser")
 
     @app.get("/api/remote-access")
     def remote_access(request: Request):
-        client = request.client.host if request.client else None
-        local = remote.is_local(request.headers.get("host"), client)
+        local = _is_local(request)
         d = remote.load()
         return {"remote_mode": remote_mode, "hosts": d["hosts"], "key_set": bool(d.get("key")),
                 "key": d.get("key") if local else None, "local": local,

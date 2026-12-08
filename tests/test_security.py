@@ -61,3 +61,48 @@ def test_data_folders_are_private(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "_old_server_running", lambda: False)
     d = paths.data_dir()
     assert stat.S_IMODE(d.stat().st_mode) == 0o700
+
+
+def test_csp_blocks_inline_scripts_and_the_page_has_none(env):
+    import re
+    from quirebook.web import STATIC, create_app
+    with TestClient(create_app(), base_url="http://127.0.0.1:8765") as c:
+        r = c.get("/")
+        policy = r.headers["content-security-policy"]
+        assert "script-src 'self';" in policy and "unsafe-inline" not in policy.split("script-src")[1].split(";")[0]
+        assert "ws://127.0.0.1:8765" in policy                    # the terminals' websocket
+        assert re.search(r'<script src="/static/app\.js\?v=[0-9a-f]{10}"></script>', r.text)
+        assert not re.search(r"<script(?![^>]*\bsrc=)", r.text)    # no inline script left
+        assert c.get("/static/app.js").status_code == 200
+    # the page's code never builds inline event handlers or javascript: links (CSP would block them)
+    js = (STATIC / "app.js").read_text()
+    assert not re.search(r"""<[a-z][^<>]*\son[a-z]+\s*=""", js) and "javascript:" not in js
+    # a forged Host cannot add directives
+    from quirebook.web import csp
+    assert "script-src *" not in csp("127.0.0.1:80; script-src *")
+
+
+def test_local_connection_of_another_user_is_not_trusted(env, tmp_path, monkeypatch):
+    """On a shared server another user can reach 127.0.0.1 too: Linux tells who owns the socket."""
+    import os
+    from quirebook import remote
+    from quirebook.web import create_app
+
+    def proc(uid):
+        f = tmp_path / f"tcp-{uid}"
+        # client 127.0.0.1:5555 -> server 127.0.0.1:8765, ESTABLISHED, owned by uid
+        f.write_text("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                     f"   0: 0100007F:15B3 0100007F:223D 01 00000000:00000000 00:00000000 00000000  {uid}        0 1\n")
+        return str(f)
+
+    for uid, ok in ((os.getuid(), True), (0, True), (4242, False)):
+        remote._peer_cache.clear()
+        monkeypatch.setattr(remote, "_PROC_TCP", (proc(uid),))
+        with TestClient(create_app(), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 5555)) as c:
+            assert (c.get("/api/sessions").status_code == 200) is ok, uid
+    # with remote access on, that user must sign in like any other device
+    remote._peer_cache.clear()
+    remote.allow_host("box.test")
+    with TestClient(create_app(remote_mode=True), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 5555)) as c:
+        assert c.get("/api/sessions").status_code == 401
+        assert c.post("/api/remote-access/key", headers=H).status_code in (401, 403)

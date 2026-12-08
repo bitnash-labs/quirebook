@@ -99,7 +99,7 @@ def test_share_writes_cards_without_transcripts(env, idx):
     assert not (env.proj_a / ".quirebook" / "sessions" / f"{SID_A}.json").exists()
 
 
-def test_cards_from_another_machine_and_continue_prompt(env):
+def test_cards_from_another_machine_and_continue_prompt(env, monkeypatch):
     from quirebook import knowledge
     _init(env, env.proj_a)
     d = env.proj_a / ".quirebook" / "sessions"
@@ -115,6 +115,16 @@ def test_cards_from_another_machine_and_continue_prompt(env):
     assert "server-2" in prompt and "configurare DNS" in prompt and "Collega" in prompt
     team = knowledge.team(env.proj_a)
     assert team[0]["author"] == "Collega" and team[0]["open_steps"] == 1
+
+    # qb continue: the message written on another machine is shown, and asked about, first
+    from quirebook import actions, cli
+    started = []
+    monkeypatch.setattr(actions, "start_session", lambda ns, mode: started.append(ns.prompt))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["continue", "cccc", str(env.proj_a)])             # not a terminal: needs --yes
+    assert "--yes" in str(e.value) and started == []
+    cli.main(["continue", "cccc", str(env.proj_a), "--yes"])
+    assert len(started) == 1 and "configurare DNS" in started[0]
 
 
 def test_share_api_and_card_handoff(env):

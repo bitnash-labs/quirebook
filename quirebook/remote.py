@@ -210,10 +210,58 @@ def host_ok(host_header: str | None, remote_mode: bool) -> bool:
     return h in LOCAL_HOSTS or (remote_mode and h in load()["hosts"])
 
 
-def is_local(host_header: str | None, client_host: str | None) -> bool:
-    """This machine's own browser: local Host and loopback address. A reverse proxy
-    (tailscale serve, nginx) forwards the public Host, so it is NOT treated as local."""
-    return host_name(host_header) in LOCAL_HOSTS and (client_host or "") in LOOPBACK_CLIENTS
+def is_local(host_header: str | None, client_host: str | None, client_port: int | None = None,
+             server_port: int | None = None) -> bool:
+    """This machine's own browser: local Host, loopback address and, on Linux, a connection
+    opened by this user (or root). A reverse proxy (tailscale serve, nginx) forwards the
+    public Host, so it is NOT treated as local."""
+    if host_name(host_header) not in LOCAL_HOSTS or (client_host or "") not in LOOPBACK_CLIENTS:
+        return False
+    uid = peer_uid(client_port, server_port)
+    return uid is None or uid in (os.getuid(), 0)
+
+
+# --- who opened a local connection (Linux) ------------------------------------------------
+# Without this, any user of a shared server could use this user's Quirebook through
+# 127.0.0.1. The kernel lists every TCP socket with its owner in /proc/net/tcp{,6}: the
+# client's socket is the one whose local port is the client's and remote port is ours.
+# Not found (another OS, another network namespace, WSL's mirrored localhost): unknown,
+# and the connection is accepted as before.
+
+_PROC_TCP = ("/proc/net/tcp", "/proc/net/tcp6")
+_peer_cache: dict[tuple[int, int], tuple[float, int | None]] = {}
+
+
+def peer_uid(client_port: int | None, server_port: int | None) -> int | None:
+    if not client_port or not server_port:
+        return None
+    import time
+    k, now = (client_port, server_port), time.monotonic()
+    hit = _peer_cache.get(k)
+    if hit and now - hit[0] < 2:
+        return hit[1]
+    uid = _scan_proc_tcp(client_port, server_port)
+    if len(_peer_cache) > 512:
+        _peer_cache.clear()
+    _peer_cache[k] = (now, uid)
+    return uid
+
+
+def _scan_proc_tcp(client_port: int, server_port: int) -> int | None:
+    want_local, want_remote = f":{client_port:04X}", f":{server_port:04X}"
+    for path in _PROC_TCP:
+        try:
+            with open(path) as f:
+                next(f, None)                                   # header
+                for line in f:
+                    parts = line.split()
+                    if (len(parts) > 7 and parts[3] == "01"        # ESTABLISHED
+                            and parts[1].endswith(want_local)
+                            and parts[2].endswith(want_remote)):
+                        return int(parts[7])
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def key_ok(given: str | None) -> bool:
@@ -227,11 +275,11 @@ def bearer(headers) -> str | None:
 
 
 def access(headers, cookies, client_host: str | None, remote_mode: bool, secure: bool,
-           allow_http_run: bool) -> dict | None:
+           allow_http_run: bool, client_port: int | None = None, server_port: int | None = None) -> dict | None:
     """Who is asking: {"scope", "device"}, or None (sign in first).
     This machine's own browser can do everything; other servers (Bearer key) only read;
     a signed-in device has its scope, but "run" over plain HTTP only with allow_http_run."""
-    if is_local(headers.get("host"), client_host):
+    if is_local(headers.get("host"), client_host, client_port, server_port):
         return {"scope": "run", "device": None, "local": True}
     if not remote_mode:
         return None

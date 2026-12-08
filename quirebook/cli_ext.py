@@ -335,9 +335,14 @@ def cmd_board(args):
                 print(ns.shell_command())
                 return
             who = teamboard.me(it["root"])
+            mine = {who["id"], teamboard.me(None)["id"]}
+            others = {it[k + "_name"] or "a teammate" for k in ("author", "updated_by")
+                      if it["team"] and it[k + "_id"] and it[k + "_id"] not in mine}
             if it["team"] and it["assignee_id"] and it["assignee_id"] != who["id"] and not args.force:
                 sys.exit(f"{it['assignee_name']} has taken this card: use --force to start anyway")
             _wip_ok(state, it["id"], "doing", who if it["team"] else None, args.force)
+            if others:
+                _confirm_prompt(ns.prompt, " and ".join(sorted(others)), args.yes)
             board.link(state, it["id"], ns.session_id, by=who)
             if it["team"]:
                 _board_synced(it["root"], groups, state)
@@ -408,6 +413,19 @@ def cmd_private(args):
     knowledge.auto_sync(_groups(idx, state), state, state.all_links())
 
 
+def _confirm_prompt(prompt: str, whose: str, yes: bool) -> None:
+    """A first message with text written by someone else is shown before Claude gets it:
+    it could ask Claude to do things you would not."""
+    print(f"The first message contains text written by {whose}:\n")
+    print("\n".join("  │ " + line for line in prompt.splitlines()))
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        sys.exit("\nNot started: read the message above, then run it again with --yes.")
+    if input("\nStart Claude with this message? [y/N] ").strip().lower() not in ("y", "yes"):
+        sys.exit("Not started.")
+
+
 def cmd_continue(args):
     from . import actions, knowledge
     from .tasks import State
@@ -422,6 +440,9 @@ def cmd_continue(args):
         print(ns.prompt)
         print("\n" + ns.shell_command())
         return
+    if (card.get("machine") or {}).get("id") != knowledge.machine()["id"]:
+        where = (card.get("machine") or {}).get("name") or "another machine"
+        _confirm_prompt(ns.prompt, f"{card.get('author') or 'someone'} on {where}", args.yes)
     state.add_link(ns.session_id, card["session_id"], "handoff")
     actions.start_session(ns, "interactive")
 
@@ -611,6 +632,8 @@ def register(sub) -> None:
                     help="go over the WIP limit / take or start a card someone else has")
     sp.add_argument("-c", "--col", choices=["backlog", "todo", "doing", "blocked", "done"])
     sp.add_argument("--dry-run", action="store_true", help="start: only print the command")
+    sp.add_argument("-y", "--yes", action="store_true",
+                    help="start: do not ask before a first message with a teammate's text")
     sp.set_defaults(func=cmd_board)
 
     sp = sub.add_parser("private", help="never share these sessions (--undo to share them again)")
@@ -624,6 +647,8 @@ def register(sub) -> None:
     sp.add_argument("-n", "--name")
     sp.add_argument("-x", "--extra", help="additional instructions")
     sp.add_argument("--dry-run", action="store_true", help="only print the first message and the command")
+    sp.add_argument("-y", "--yes", action="store_true",
+                    help="do not ask: the first message (written on another machine) is still printed")
     sp.set_defaults(func=cmd_continue)
 
     sp = sub.add_parser("team", help="who works on the project (from the shared cards), team templates")

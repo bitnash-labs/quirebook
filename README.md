@@ -64,7 +64,7 @@ To have `qb` available everywhere: `uv tool install --editable .`
 | `qb publish <id> [--preview] [--undo]` | review rule: share (or stop sharing) a session's card after seeing it |
 | `qb board [ls\|proposals\|accept\|add\|mv\|rm\|start\|claim\|unclaim\|share]` | the board: cards fed by your sessions, and the team's (`--people`: one lane per person) |
 | `qb private <id>… [--undo]` | never share these sessions |
-| `qb continue <id> [project]` | continue here a session from another machine (from its card) |
+| `qb continue <id> [project] [--yes]` | continue here a session from another machine (from its card; its message is shown and asked about first) |
 | `qb team [project]` / `qb team --templates DIR…` | who works on the project / shared template folders |
 | `qb machine [name]` | this machine's name and id |
 | `qb serve --remote --allow-host NAME [--tls-cert F --tls-key F] [--allow-http-run]` | web UI reachable from other machines: devices sign in with the access key, to read or to run |
@@ -120,13 +120,20 @@ It is the real Claude Code, with slash commands, permissions, `/rewind`. The sam
   each start; all requests that change anything require the `X-Quirebook` header, which
   another site cannot send. Pages cannot be framed by other sites (`X-Frame-Options`,
   `frame-ancestors 'none'`), and API answers are not cached.
+- Content Security Policy: scripts run only from Quirebook's own files (`script-src 'self'`,
+  no inline scripts or event handlers), so text that slipped into the page as HTML still
+  cannot run code.
 - Data from outside this machine (session cards in `.quirebook/`, other machines'
   overviews) is reduced to well-formed fields before reaching the page: ids and statuses
   only in their expected form, the rest as plain text.
 - Quirebook's own folders (`~/.local/share/quirebook`, …) are readable only by you, like
   Claude Code's transcripts.
-- Without `--remote`, anyone who can open connections on this machine (other local users
-  included) can use the UI: on a shared server, prefer `--remote` and an SSH tunnel.
+- On Linux a connection to 127.0.0.1 counts as this machine's own browser only if it was
+  opened by your user (or root): the kernel says who owns each socket. Other users of a
+  shared server get "sign in required" (with `--remote` they can sign in with the key, like
+  any device). Where the owner cannot be known (macOS, other network namespaces, WSL's
+  mirrored localhost) local connections are trusted as before: on such a shared machine,
+  prefer `--remote` and an SSH tunnel.
 
 ### External terminal
 
@@ -388,7 +395,10 @@ Cards written by others are treated as untrusted: only well-formed fields are sh
 
 On another machine, after the sync, the project page shows **From other machines**:
 **↪ Continue here** (or `qb continue <id>`) opens a new session whose first message is
-that card (goal, outcome, open steps, files). **Who works on it** sums sessions, open
+that card (goal, outcome, open steps, files). The card was written by someone else, so
+the message is shown first (in the dialog, where you can edit it; `qb continue` prints it
+and asks, or takes `--yes`), and so is the one of `qb board start` on a teammate's card.
+**Who works on it** sums sessions, open
 steps (and cost, if allowed) per person. `qb private <id>` (or *More → Keep private*) keeps a session
 out: its card is removed.
 
@@ -536,7 +546,7 @@ quirebook/cli.py       terminal commands
 quirebook/web.py       FastAPI API (localhost only, unless --remote)
 quirebook/terminal.py  opening Claude Code in a new terminal
 quirebook/webterm.py   terminals in the browser: PTY, WebSocket, reconnection
-quirebook/static/      web UI (HTML + JS, no build)
+quirebook/static/      web UI: index.html, app.js, app.css (no build)
 ```
 
 `QUIREBOOK_CLAUDE_DIR` changes the Claude folder read by Quirebook (useful for tests on a copy).
