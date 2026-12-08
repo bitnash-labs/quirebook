@@ -200,17 +200,37 @@ class TemplateIn(BaseModel):
 
 LOGIN_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Quirebook · sign in</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{font:15px system-ui,sans-serif;background:#f6f5f1;display:grid;place-items:center;height:100vh;margin:0}
-form{background:#fff;padding:28px;border-radius:12px;box-shadow:0 2px 12px #0002;width:340px}
-input{width:100%;box-sizing:border-box;padding:9px;margin:12px 0;font:inherit;border:1px solid #ccc;border-radius:8px}
+<style>body{font:15px system-ui,sans-serif;background:#f6f5f1;display:grid;place-items:center;min-height:100vh;margin:0}
+form{background:#fff;padding:28px;border-radius:12px;box-shadow:0 2px 12px #0002;width:360px}
+input[type=password],input[type=text]{width:100%;box-sizing:border-box;padding:9px;margin:6px 0 14px;font:inherit;border:1px solid #ccc;border-radius:8px}
+label{display:block}.opt{margin:4px 0 14px}.opt label{margin:6px 0}.meta{color:#666;font-size:13px}
 button{padding:9px 16px;font:inherit;border:0;border-radius:8px;background:#c96442;color:#fff;cursor:pointer}
 .err{color:#b3261e}</style></head><body><form method="post" action="/login">
-<b>Quirebook</b><div>Access key of this machine (<code>qb remote key</code>)</div>
-<input type="password" name="key" autofocus autocomplete="current-password">{error}
-<button>Sign in</button></form></body></html>"""
+<p><b>Quirebook</b></p>
+<label>Access key of this machine (<code>qb remote key</code>)
+<input type="password" name="key" value="{key}" autocomplete="current-password" {keyfocus}></label>
+<label>Name of this device
+<input type="text" name="name" maxlength="60" placeholder="e.g. phone, office laptop" {namefocus}></label>
+<div class="opt"><label><input type="radio" name="scope" value="read" checked> Read only: sessions, board, costs</label>
+<label><input type="radio" name="scope" value="run" {rundisabled}> Read and run: terminal, starting Claude, changes</label>
+{runnote}</div>{error}
+<button>Sign in</button>
+<p class="meta">Signed out after {idle} days without use.</p></form></body></html>"""
 
 
-def create_app(remote_mode: bool = False) -> FastAPI:
+def login_page_html(key: str = "", error: str = "", run_ok: bool = True) -> str:
+    from html import escape
+    note = ("" if run_ok else '<p class="meta">Running needs HTTPS here: this connection is not encrypted '
+            "(on the server: <code>qb serve --tls-cert …</code>, or <code>--allow-http-run</code> on an "
+            "already encrypted network such as Tailscale).</p>")
+    return (LOGIN_PAGE.replace("{key}", escape(key, quote=True))
+            .replace("{keyfocus}", "" if key else "autofocus").replace("{namefocus}", "autofocus" if key else "")
+            .replace("{rundisabled}", "" if run_ok else "disabled").replace("{runnote}", note)
+            .replace("{idle}", str(remote.DEVICE_IDLE_DAYS))
+            .replace("{error}", f'<p class="err">{escape(error)}</p>' if error else ""))
+
+
+def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastAPI:
     terms = webterm.TermManager()
 
     @asynccontextmanager
@@ -229,15 +249,21 @@ def create_app(remote_mode: bool = False) -> FastAPI:
     def _host_ok(host_header: str | None) -> bool:
         return remote.host_ok(host_header, remote_mode)
 
-    def _authorized(headers, cookies, client_host: str | None) -> bool:
-        if remote.is_local(headers.get("host"), client_host):
-            return True                 # this machine's own browser, as before
-        return remote_mode and remote.key_ok(remote.request_key(headers, cookies))
+    def _access(conn) -> dict | None:
+        client = conn.client.host if conn.client else None
+        return remote.access(conn.headers, conn.cookies, client, remote_mode,
+                             conn.url.scheme in ("https", "wss"), allow_http_run)
 
-    def _login_cookie(resp, key: str, secure: bool):
-        resp.set_cookie(remote.COOKIE, key, httponly=True, samesite="strict", secure=secure,
-                        max_age=90 * 86400)
+    def _run_ok(request: Request) -> bool:
+        return request.url.scheme == "https" or allow_http_run
+
+    def _device_cookie(resp, token: str, secure: bool):
+        resp.set_cookie(remote.COOKIE, token, httponly=True, samesite="strict", secure=secure,
+                        max_age=remote.DEVICE_IDLE_DAYS * 86400)
         return resp
+
+    # Read-only devices: besides GET, only signing out. /api/token opens the terminals.
+    READ_ONLY_DENIED = ("/api/token",)
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):     # (security_headers wraps this)
@@ -245,18 +271,28 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         # (or, with --remote, to the host names allowed in remote.json).
         if not _host_ok(request.headers.get("host")):
             return JSONResponse({"detail": "host not allowed"}, status_code=403)
-        client = request.client.host if request.client else None
-        if request.url.path != "/login" and not _authorized(request.headers, request.cookies, client):
-            if request.method == "GET" and not request.url.path.startswith(("/api/", "/static/")):
-                return RedirectResponse("/login", status_code=303)
-            return JSONResponse({"detail": "access key required"}, status_code=401)
         if request.url.path == "/login":
             return await call_next(request)
+        acc = _access(request)
+        if acc is None:
+            if request.method == "GET" and not request.url.path.startswith(("/api/", "/static/")):
+                return RedirectResponse("/login", status_code=303)
+            return JSONResponse({"detail": "sign in required"}, status_code=401)
+        request.state.access = acc
         # Requests that change something must carry the X-Quirebook header: another site
         # open in the browser cannot add it without a CORS preflight, which fails here.
-        if request.method not in ("GET", "HEAD", "OPTIONS") and "1" not in (request.headers.get("x-quirebook"), request.headers.get("x-cbs")):
+        writes = request.method not in ("GET", "HEAD", "OPTIONS")
+        if writes and "1" not in (request.headers.get("x-quirebook"), request.headers.get("x-cbs")):
             return JSONResponse({"detail": "request not allowed"}, status_code=403)
-        return await call_next(request)
+        if acc["scope"] == "read" and request.url.path != "/logout" and (
+                writes or request.url.path in READ_ONLY_DENIED):
+            why = ("this connection is not encrypted, so it can only read (HTTPS, or qb serve --allow-http-run)"
+                   if acc.get("downgraded") else "this device was signed in to read. Sign out and in again to run")
+            return JSONResponse({"detail": f"Read only: {why}."}, status_code=403)
+        resp = await call_next(request)
+        if acc.get("touched"):                  # in use: the sign-in lasts another DEVICE_IDLE_DAYS
+            _device_cookie(resp, request.cookies.get(remote.COOKIE), request.url.scheme == "https")
+        return resp
 
     # Added after local_only, so it wraps it: its own refusals get the headers too.
     @app.middleware("http")
@@ -290,23 +326,41 @@ def create_app(remote_mode: bool = False) -> FastAPI:
     def login_page(request: Request, key: str = ""):
         if not remote_mode:
             return RedirectResponse("/", status_code=303)
-        if key:                                         # link printed by `qb serve --remote`
-            if remote.key_ok(key):
-                return _login_cookie(RedirectResponse("/", status_code=303), key,
-                                     request.url.scheme == "https")
-            return HTMLResponse(LOGIN_PAGE.replace("{error}", '<p class="err">Wrong key.</p>'), 401)
-        return HTMLResponse(LOGIN_PAGE.replace("{error}", ""))
+        # The link printed by `qb serve --remote` fills in the key: the device still chooses
+        # its name and scope (a GET never signs in).
+        return HTMLResponse(login_page_html(key, run_ok=_run_ok(request)))
 
     @app.post("/login")
     async def login(request: Request):
         if not remote_mode:
             return RedirectResponse("/", status_code=303)
-        form = (await request.body()).decode()
+        if not _host_ok(request.headers.get("host")):
+            return JSONResponse({"detail": "host not allowed"}, status_code=403)
         from urllib.parse import parse_qs
-        key = (parse_qs(form).get("key") or [""])[0]
+        form = parse_qs((await request.body()).decode())
+        field = lambda k: (form.get(k) or [""])[0]
+        key, scope = field("key"), field("scope") or "read"
+        run_ok = _run_ok(request)
         if not remote.key_ok(key):
-            return HTMLResponse(LOGIN_PAGE.replace("{error}", '<p class="err">Wrong key.</p>'), 401)
-        return _login_cookie(RedirectResponse("/", status_code=303), key, request.url.scheme == "https")
+            return HTMLResponse(login_page_html(error="Wrong key.", run_ok=run_ok), 401)
+        if scope not in remote.SCOPES:
+            return HTMLResponse(login_page_html(key, "Choose read or run.", run_ok), 400)
+        if scope == "run" and not run_ok:
+            return HTMLResponse(login_page_html(key, "Running needs HTTPS on this server.", run_ok), 400)
+        token, _dev = remote.add_device(field("name"), scope)
+        return _device_cookie(RedirectResponse("/", status_code=303), token, request.url.scheme == "https")
+
+    @app.post("/logout")
+    def logout(request: Request):
+        dev = request.state.access.get("device")
+        if dev:
+            try:
+                remote.revoke(dev["id"])
+            except (LookupError, ValueError):
+                pass
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(remote.COOKIE)
+        return resp
 
     @app.get("/api/sessions")
     def list_sessions(q: str = "", all: bool = False):
@@ -482,9 +536,9 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         host = ws.headers.get("host")
         origin = urlsplit(ws.headers.get("origin") or "")
         schemes = ("http", "https") if remote_mode else ("http",)
-        client = ws.client.host if ws.client else None
+        acc = _access(ws)
         if (not _host_ok(host) or origin.netloc != host or origin.scheme not in schemes
-                or not _authorized(ws.headers, ws.cookies, client)
+                or acc is None or acc["scope"] != "run"
                 or token != terms.token or tid not in terms.terms):
             await ws.close(code=1008)
             return
@@ -944,10 +998,13 @@ def create_app(remote_mode: bool = False) -> FastAPI:
             return {}
 
     @app.get("/api/machine")
-    def this_machine():
+    def this_machine(request: Request):
         from . import __version__, knowledge
         m = knowledge.machine()
-        return {**m, "quirebook_version": __version__, "remote_mode": remote_mode}
+        acc = request.state.access
+        return {**m, "quirebook_version": __version__, "remote_mode": remote_mode,
+                "access": {"scope": acc["scope"], "local": acc["local"], "downgraded": bool(acc.get("downgraded")),
+                           "device": acc["device"]}}
 
     @app.post("/api/machine")
     def rename_machine(body: TitleIn):
@@ -1333,7 +1390,24 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         local = remote.is_local(request.headers.get("host"), client)
         d = remote.load()
         return {"remote_mode": remote_mode, "hosts": d["hosts"], "key_set": bool(d.get("key")),
-                "key": d.get("key") if local else None, "local": local}
+                "key": d.get("key") if local else None, "local": local,
+                "devices": remote.devices() if local else None, "idle_days": remote.DEVICE_IDLE_DAYS,
+                "allow_http_run": allow_http_run}
+
+    @app.delete("/api/remote-access/devices/{dev_id}")
+    def remote_revoke(request: Request, dev_id: str):
+        _local_only(request)
+        try:
+            return {"revoked": remote.revoke(dev_id)}
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/remote-access/devices/revoke-all")
+    def remote_revoke_all(request: Request):
+        _local_only(request)
+        return {"revoked": remote.revoke(all=True)}
 
     @app.post("/api/remote-access/key")
     def remote_new_key(request: Request):

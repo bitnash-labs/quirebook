@@ -2,14 +2,19 @@
 
 Serving (qb serve --remote):
   By default Quirebook only answers on 127.0.0.1. With --remote it also accepts the host names
-  listed in remote.json ("hosts") and requires an access key on every request that does
-  not come from this machine's own browser (Host 127.0.0.1/localhost from a loopback
-  address). The key travels as:
-    - the quirebook_key cookie (set by /login, HttpOnly, SameSite=Strict), or
-    - the header Authorization: Bearer <key> (used by other Quirebook servers).
-  The key gives full control of Claude Code on this machine, browser terminal included:
-  only expose Quirebook on a private network (Tailscale, WireGuard, SSH tunnel), with HTTPS
-  when the network is not already encrypted.
+  listed in remote.json ("hosts") and requires a sign-in on every request that does not
+  come from this machine's own browser (Host 127.0.0.1/localhost from a loopback address).
+
+  The access key is only used to sign in. Signing in creates a device: a random token kept
+  in the quirebook_key cookie (HttpOnly, SameSite=Strict), stored here only as a hash, with
+  a name and a scope:
+    - read: sessions, board, costs; nothing can be changed or run;
+    - run:  everything, browser terminal and starting Claude included. Over plain HTTP it
+            needs `qb serve --allow-http-run` (the network must already be encrypted:
+            Tailscale, WireGuard, SSH tunnel), otherwise HTTPS (`--tls-cert/--tls-key`).
+  A device unused for DEVICE_IDLE_DAYS days is signed out; `qb remote revoke` signs one out,
+  a new key signs them all out. Other Quirebook servers send the key itself as
+  Authorization: Bearer <key> and get the read scope (the Machines page only reads).
 
 Other servers (qb remote add <name> <url> <key>):
   The Machines page shows their open sessions and pending tasks, read server-side
@@ -17,9 +22,13 @@ Other servers (qb remote add <name> <url> <key>):
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
+import os
 import secrets
+import threading
+from datetime import datetime, timedelta, timezone
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -30,6 +39,11 @@ from .paths import config_dir
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "testclient"}
 COOKIE = "quirebook_key"
+SCOPES = ("read", "run")
+DEVICE_IDLE_DAYS = 14
+MAX_DEVICES = 50
+_TOUCH_EVERY = timedelta(hours=1)        # last use is written at most this often
+_lock = threading.RLock()
 
 
 def _path() -> Path:
@@ -43,13 +57,18 @@ def load() -> dict:
         d = {}
     d.setdefault("hosts", [])
     d.setdefault("remotes", [])
+    d.setdefault("devices", [])
     return d
 
 
 def _save(d: dict) -> None:
     p = _path()
-    p.write_text(json.dumps(d, indent=2) + "\n")
-    p.chmod(0o600)                       # contains keys
+    tmp = p.with_name(p.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)     # contains keys
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(d, indent=2) + "\n")
+    os.replace(tmp, p)
+    p.chmod(0o600)
 
 
 def key(create: bool = True) -> str | None:
@@ -61,10 +80,104 @@ def key(create: bool = True) -> str | None:
 
 
 def rotate_key() -> str:
-    d = load()
-    d["key"] = secrets.token_urlsafe(32)
-    _save(d)
-    return d["key"]
+    """A new key: the old one stops working and every device is signed out."""
+    with _lock:
+        d = load()
+        d["key"] = secrets.token_urlsafe(32)
+        d["devices"] = []
+        _save(d)
+        return d["key"]
+
+
+# --- devices (signed-in browsers) ---------------------------------------------------------
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(t: datetime) -> str:
+    return t.isoformat(timespec="seconds")
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _expired(dev: dict, now: datetime) -> bool:
+    try:
+        last = datetime.fromisoformat(dev["last_used"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return now - last > timedelta(days=DEVICE_IDLE_DAYS)
+
+
+def device_public(dev: dict) -> dict:
+    last = datetime.fromisoformat(dev["last_used"])
+    return {"id": dev["id"], "name": dev["name"], "scope": dev["scope"], "created_at": dev["created_at"],
+            "last_used": dev["last_used"], "expires_at": _iso(last + timedelta(days=DEVICE_IDLE_DAYS))}
+
+
+def add_device(name: str, scope: str) -> tuple[str, dict]:
+    """Signs a device in: returns its token (only in the cookie, never stored) and its record."""
+    if scope not in SCOPES:
+        raise ValueError("scope must be 'read' or 'run'")
+    name = " ".join((name or "").split())[:60] or "browser"
+    token = secrets.token_urlsafe(32)
+    now = _iso(_now())
+    dev = {"id": secrets.token_hex(4), "name": name, "scope": scope, "hash": _hash(token),
+           "created_at": now, "last_used": now}
+    with _lock:
+        d = load()
+        live = [x for x in d["devices"] if not _expired(x, _now())]
+        d["devices"] = (live + [dev])[-MAX_DEVICES:]          # the oldest sign-ins go first
+        _save(d)
+    return token, device_public(dev)
+
+
+def device_for(token: str | None) -> tuple[dict | None, bool]:
+    """The device signed in with this token (None if unknown or expired), and whether its
+    last use was just renewed (the cookie is then renewed too)."""
+    if not token:
+        return None, False
+    h = _hash(token)
+    with _lock:
+        d = load()
+        now = _now()
+        for dev in d["devices"]:
+            if hmac.compare_digest(dev.get("hash", ""), h):
+                if _expired(dev, now):
+                    d["devices"] = [x for x in d["devices"] if x is not dev]
+                    _save(d)
+                    return None, False
+                touched = now - datetime.fromisoformat(dev["last_used"]) > _TOUCH_EVERY
+                if touched:
+                    dev["last_used"] = _iso(now)
+                    _save(d)
+                return device_public(dev), touched
+    return None, False
+
+
+def devices() -> list[dict]:
+    now = _now()
+    return [device_public(x) for x in load()["devices"] if not _expired(x, now)]
+
+
+def revoke(ref: str | None = None, all: bool = False) -> list[dict]:
+    """Signs out the device with this id (or, if unambiguous, name), or all of them."""
+    with _lock:
+        d = load()
+        if all:
+            gone, d["devices"] = d["devices"], []
+        else:
+            ref = (ref or "").strip()
+            gone = [x for x in d["devices"] if x["id"] == ref] or [x for x in d["devices"] if x["name"] == ref]
+            if not gone:
+                raise LookupError(f"No signed-in device '{ref}' (qb remote devices)")
+            if len(gone) > 1:
+                raise ValueError(f"{len(gone)} devices are called '{ref}': use the id (qb remote devices)")
+            d["devices"] = [x for x in d["devices"] if x is not gone[0]]
+        _save(d)
+    return [{"id": x["id"], "name": x["name"]} for x in gone]
 
 
 def allow_host(host: str) -> list[str]:
@@ -108,11 +221,29 @@ def key_ok(given: str | None) -> bool:
     return bool(k and given and hmac.compare_digest(k, given))
 
 
-def request_key(headers, cookies) -> str | None:
+def bearer(headers) -> str | None:
     auth = headers.get("authorization") or ""
-    if auth.lower().startswith("bearer "):
-        return auth[7:].strip()
-    return cookies.get(COOKIE) or cookies.get("quire_key") or cookies.get("cbs_key")   # earlier names
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else None
+
+
+def access(headers, cookies, client_host: str | None, remote_mode: bool, secure: bool,
+           allow_http_run: bool) -> dict | None:
+    """Who is asking: {"scope", "device"}, or None (sign in first).
+    This machine's own browser can do everything; other servers (Bearer key) only read;
+    a signed-in device has its scope, but "run" over plain HTTP only with allow_http_run."""
+    if is_local(headers.get("host"), client_host):
+        return {"scope": "run", "device": None, "local": True}
+    if not remote_mode:
+        return None
+    b = bearer(headers)
+    if b is not None:
+        return {"scope": "read", "device": None, "local": False} if key_ok(b) else None
+    dev, touched = device_for(cookies.get(COOKIE))
+    if not dev:
+        return None
+    scope = dev["scope"] if (dev["scope"] == "read" or secure or allow_http_run) else "read"
+    return {"scope": scope, "device": dev, "local": False, "touched": touched,
+            "downgraded": scope != dev["scope"]}
 
 
 # --- other servers ------------------------------------------------------------------------

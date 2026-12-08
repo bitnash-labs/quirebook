@@ -860,20 +860,34 @@ def cmd_serve(args):
     from .web import create_app
     if args.host not in ("127.0.0.1", "localhost", "::1") and not args.remote:
         sys.exit("Listening beyond this machine needs --remote (access key required).")
+    if bool(args.tls_cert) != bool(args.tls_key):
+        sys.exit("HTTPS needs both --tls-cert and --tls-key (e.g. from `tailscale cert NAME`).")
+    if (args.allow_http_run or args.tls_cert) and not args.remote:
+        sys.exit("--allow-http-run and --tls-cert/--tls-key go with --remote.")
+    scheme = "https" if args.tls_cert else "http"
     if args.remote:
         key = remote.key()
         for h in args.allow_host or []:
             remote.allow_host(h)
         hosts = remote.load()["hosts"]
-        print(f"Quirebook web UI at http://{args.host}:{args.port}  (remote access ON)")
+        print(f"Quirebook web UI at {scheme}://{args.host}:{args.port}  (remote access ON)")
         print(f"  allowed host names: {', '.join(hosts) or '(none: qb serve --remote --allow-host NAME)'}")
         for h in hosts:
-            print(f"  sign-in link: http://{h}:{args.port}/login?key={key}")
-        print("  Only on a private network (Tailscale, WireGuard, SSH tunnel); use HTTPS if it isn't encrypted.")
+            print(f"  sign-in link: {scheme}://{h}:{args.port}/login?key={key}")
+        if args.tls_cert:
+            print("  Other devices can sign in to read, or to read and run (terminal, starting Claude).")
+        elif args.allow_http_run:
+            print("  Plain HTTP with running allowed: only on a network that is already encrypted "
+                  "(Tailscale, WireGuard, SSH tunnel).")
+        else:
+            print("  Plain HTTP: other devices can only read. To run from them too, use HTTPS "
+                  "(--tls-cert/--tls-key) or, on an already encrypted network, --allow-http-run.")
+        print(f"  Devices are signed out after {remote.DEVICE_IDLE_DAYS} days without use: qb remote devices / revoke.")
     else:
         print(f"Quirebook web UI at http://{args.host}:{args.port}")
-    uvicorn.run(create_app(remote_mode=args.remote), host=args.host, port=args.port,
-                log_level="warning", proxy_headers=False)
+    tls = {"ssl_certfile": args.tls_cert, "ssl_keyfile": args.tls_key} if args.tls_cert else {}
+    uvicorn.run(create_app(remote_mode=args.remote, allow_http_run=args.allow_http_run), host=args.host,
+                port=args.port, log_level="warning", proxy_headers=False, **tls)
 
 
 # --- parser --------------------------------------------------------------------
@@ -1094,6 +1108,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also reachable from other machines, with the access key (qb remote key)")
     sp.add_argument("--allow-host", action="append", metavar="NAME",
                     help="host name used to reach this machine (e.g. myserver.tailnet.ts.net)")
+    sp.add_argument("--tls-cert", metavar="FILE", help="HTTPS certificate (with --tls-key)")
+    sp.add_argument("--tls-key", metavar="FILE", help="HTTPS private key (with --tls-cert)")
+    sp.add_argument("--allow-http-run", action="store_true",
+                    help="let devices signed in over plain HTTP run commands too: only on a network "
+                         "that is already encrypted (Tailscale, WireGuard, SSH tunnel)")
     sp.set_defaults(func=cmd_serve)
     return p
 

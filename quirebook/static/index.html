@@ -75,6 +75,7 @@
   .warn { color: var(--accent); }
   .box { border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
   .box.info { background: var(--accent-soft); }
+  .ro-bar { background: var(--accent-soft); padding: 6px 16px; font-size: 13px; text-align: center; }
   .box.danger { background: var(--danger-soft); color: var(--danger); }
   .board { display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 10px; margin-top: 14px; overflow-x: auto; align-items: start; }
   .bcol { background: var(--chip); border-radius: var(--radius); padding: 8px; min-height: 160px; }
@@ -302,6 +303,7 @@
   <button class="ghost" id="kBtn" title="Go to anything: sessions, projects, pages, actions (Ctrl+K)">Ctrl K</button>
   <button class="primary" id="newBtn">+ New</button>
 </header>
+<div id="roBar" class="ro-bar" hidden></div>
 <div id="app"></div>
 
 <dialog id="newDlg">
@@ -1409,16 +1411,23 @@ async function viewMachines() {
       <button class="small" data-act="machine-rename" data-name="${esc(me.name)}">Rename</button></div></div>
 
     <div class="card"><h2>Reach this machine from elsewhere</h2>
-      ${acc.remote_mode ? `<div class="box info">Remote access is <b>on</b>: requests from other machines need the access key.</div>`
+      ${acc.remote_mode ? `<div class="box info">Remote access is <b>on</b>: other devices sign in with the access key, to read only or to read and run.
+          ${acc.allow_http_run ? "Running is allowed over plain HTTP too (the network must already be encrypted)." : "Over plain HTTP they can only read; running needs HTTPS."}</div>`
         : `<p class="meta">Off: Quirebook only answers this computer. To turn it on, restart with:</p>
            <div class="cmd"><code>qb serve --remote --allow-host ${esc(host)}</code><button class="small" data-copy="qb serve --remote --allow-host ${esc(host)}">Copy</button></div>`}
-      <p class="meta">Only on a private network (Tailscale, WireGuard or an SSH tunnel: <code>ssh -L 8765:127.0.0.1:8765 server</code>). The key gives full control of Claude Code on this machine, terminal included.</p>
+      <p class="meta">Only on a private network (Tailscale, WireGuard or an SSH tunnel: <code>ssh -L 8765:127.0.0.1:8765 server</code>). A device signed in to run has full control of Claude Code on this machine, terminal included. Devices are signed out after ${acc.idle_days} days without use.</p>
+      ${!me.access.local ? `<div class="row"><span class="grow">This device: <b>${esc(me.access.device?.name || "another server")}</b> · ${me.access.scope === "run" ? "read and run" : "read only"}</span>
+        ${me.access.device ? `<button class="small" data-act="sign-out">Sign out</button>` : ""}</div>` : ""}
       ${acc.local ? `<div class="lbl">Allowed host names</div>
         <div class="row">${acc.hosts.map(h => `<span class="chip">${esc(h)} <a class="link" data-act="host-rm" data-host="${esc(h)}" title="Remove">×</a></span>`).join(" ") || `<span class="meta">none</span>`}
           <button class="small" data-act="host-add">+ Add</button></div>
         <div class="lbl">Access key</div>
         <div class="row">${acc.key ? `<div class="cmd grow"><code id="accKey">••••••••••••</code><button class="small" data-act="key-show" data-key="${esc(acc.key)}">Show</button><button class="small" data-copy="${esc(acc.key)}">Copy</button></div>` : `<span class="meta">not created yet</span>`}
-          <button class="small" data-act="key-new">${acc.key ? "New key" : "Create key"}</button></div>`
+          <button class="small" data-act="key-new">${acc.key ? "New key" : "Create key"}</button></div>
+        <div class="row"><div class="lbl grow">Signed-in devices</div>${acc.devices.length > 1 ? `<button class="small" data-act="dev-revoke-all">Sign all out</button>` : ""}</div>
+        ${acc.devices.map(x => `<div class="row"><span class="grow"><b>${esc(x.name)}</b> <span class="chip">${x.scope === "run" ? "read and run" : "read only"}</span>
+            <span class="meta">signed in ${esc(ago(x.created_at))} · last used ${esc(ago(x.last_used))}</span></span>
+            <button class="small" data-act="dev-revoke" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Sign out</button></div>`).join("") || `<p class="meta">None.</p>`}`
         : `<p class="meta">Key and allowed hosts can only be changed from this machine's own browser.</p>`}
     </div>
 
@@ -1508,8 +1517,19 @@ const ACT2 = {
   async "host-rm"(d) { await api(`/api/remote-access/hosts/${encodeURIComponent(d.host)}`, {method: "DELETE"}); return render(); },
   async "key-show"(d) { $("#accKey").textContent = d.key; },
   async "key-new"() {
-    if (!await ask({title: "New access key?", ok: "Create", html: "<p>The old key stops working: other machines and browsers that use it will have to sign in again.</p>"})) return;
+    if (!await ask({title: "New access key?", ok: "Create", html: "<p>The old key stops working and every device is signed out: other machines and browsers will have to sign in again.</p>"})) return;
     const r = await post("/api/remote-access/key"); copy(r.key); return render();
+  },
+  async "dev-revoke"(d) {
+    if (!await ask({title: `Sign out ${d.name}?`, ok: "Sign out", danger: true, html: "<p>That device will have to sign in again with the access key.</p>"})) return;
+    await api(`/api/remote-access/devices/${encodeURIComponent(d.id)}`, {method: "DELETE"}); toast(`${d.name} signed out`); return render();
+  },
+  async "dev-revoke-all"() {
+    if (!await ask({title: "Sign out every device?", ok: "Sign all out", danger: true, html: "<p>They will all have to sign in again. The key does not change.</p>"})) return;
+    const r = await post("/api/remote-access/devices/revoke-all"); toast(`${plural(r.revoked.length, "device", "devices")} signed out`); return render();
+  },
+  async "sign-out"() {
+    await post("/logout"); location.href = "/login";
   },
   async "remote-add"() {
     const name = await ask({title: "Add a machine (1/3)", ok: "Next", input: {label: "Short name, e.g. office", value: ""}}); if (!name) return;
@@ -2220,8 +2240,18 @@ setInterval(async () => {
   } catch (e) { /* server down: retry on the next round */ }
 }, 30000);
 
+function showAccess(acc) {
+  const bar = $("#roBar");
+  if (!acc || acc.scope !== "read" || acc.local) { bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.innerHTML = acc.downgraded
+    ? `Read only: this connection is not encrypted, so this device cannot run or change anything here. <a class="link" href="#/machines">Details</a>`
+    : `Read only: this device (${esc(acc.device?.name || "browser")}) was signed in to read. <a class="link" data-act="sign-out">Sign out</a> and in again to run.`;
+}
+
 (async () => {
   try { S.caps = await api("/api/capabilities"); } catch (e) {}
+  try { showAccess((await api("/api/machine")).access); } catch (e) {}
   await render(); refreshBadge(); refreshUsageChip();
 })();
 </script>

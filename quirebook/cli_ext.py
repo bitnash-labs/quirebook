@@ -464,7 +464,23 @@ def cmd_remote(args):
         k = remote.rotate_key() if args.new else remote.key()
         print(k)
         if args.new:
-            print("New key: the old one no longer works (restart qb serve is not needed).", file=sys.stderr)
+            print("New key: the old one no longer works and every device was signed out "
+                  "(restarting qb serve is not needed).", file=sys.stderr)
+    elif a == "devices":
+        ds = remote.devices()
+        if not ds:
+            print("No devices signed in.")
+        for x in ds:
+            print(f"{x['id']}  {x['name'][:30]:30} {x['scope']:4}  signed in {x['created_at'][:10]}  "
+                  f"last used {x['last_used'][:16].replace('T', ' ')}  (until {x['expires_at'][:10]} if unused)")
+    elif a == "revoke":
+        if not args.all and not args.value:
+            sys.exit("Usage: qb remote revoke ID|NAME   or   qb remote revoke --all")
+        try:
+            gone = remote.revoke(args.value, all=args.all)
+        except (LookupError, ValueError) as e:
+            sys.exit(str(e))
+        print("Signed out:", ", ".join(f"{x['name']} ({x['id']})" for x in gone) or "nobody")
     elif a == "allow-host":
         print("Allowed host names:", ", ".join(remote.allow_host(args.value)))
     elif a == "deny-host":
@@ -493,6 +509,7 @@ def cmd_remote(args):
     else:  # ls
         d = remote.load()
         print("Access to this machine:", "key set" if d.get("key") else "no key yet (qb remote key)")
+        print(f"Signed-in devices: {len(remote.devices())} (qb remote devices)")
         print("Allowed host names:", ", ".join(d["hosts"]) or "(none)")
         print("Remote servers:")
         for r in d["remotes"]:
@@ -621,11 +638,12 @@ def register(sub) -> None:
 
     sp = sub.add_parser("remote", help="remote access: key, allowed hosts, other servers")
     sp.add_argument("action", nargs="?", default="ls",
-                    choices=["ls", "key", "allow-host", "deny-host", "add", "rm", "status"])
-    sp.add_argument("value", nargs="?", help="host name, or server name for add/rm")
+                    choices=["ls", "key", "allow-host", "deny-host", "add", "rm", "status", "devices", "revoke"])
+    sp.add_argument("value", nargs="?", help="host name, server name for add/rm, device id or name for revoke")
     sp.add_argument("url", nargs="?")
     sp.add_argument("key", nargs="?")
-    sp.add_argument("--new", action="store_true", help="with key: create a new key")
+    sp.add_argument("--new", action="store_true", help="with key: create a new key (signs every device out)")
+    sp.add_argument("--all", action="store_true", help="with revoke: sign every device out")
     sp.set_defaults(func=cmd_remote)
 
     sp = sub.add_parser("reorg", help="suggestions to tidy up sessions and projects")

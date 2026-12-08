@@ -67,8 +67,9 @@ To have `qb` available everywhere: `uv tool install --editable .`
 | `qb continue <id> [project]` | continue here a session from another machine (from its card) |
 | `qb team [project]` / `qb team --templates DIR…` | who works on the project / shared template folders |
 | `qb machine [name]` | this machine's name and id |
-| `qb serve --remote --allow-host NAME` | web UI reachable from other machines, with an access key |
+| `qb serve --remote --allow-host NAME [--tls-cert F --tls-key F] [--allow-http-run]` | web UI reachable from other machines: devices sign in with the access key, to read or to run |
 | `qb remote key [--new]` / `allow-host NAME` / `deny-host NAME` | access key and allowed host names |
+| `qb remote devices` / `revoke ID\|NAME` / `revoke --all` | signed-in devices, and signing them out |
 | `qb remote add NAME URL KEY` / `rm NAME` / `status` | other machines running Quirebook |
 | `qb reorg` | suggestions to tidy up: empty, duplicate, stalled, misplaced, orphan, unsummarized |
 | `qb assign <id> <project folder>` / `qb assign <id> -` | put a session in another project (only in Quirebook) / undo |
@@ -397,19 +398,29 @@ By default `qb serve` only answers this computer. To reach it from elsewhere:
 
 ```bash
 qb serve --remote --allow-host myserver.tailnet.ts.net      # prints the sign-in link
+qb serve --remote --allow-host NAME --tls-cert NAME.crt --tls-key NAME.key   # HTTPS (e.g. `tailscale cert NAME`)
 ```
 
-- Every request not coming from this machine's own browser needs the **access key**
-  (`qb remote key`; `--new` replaces it): in the browser via the sign-in page (HttpOnly,
-  SameSite=Strict cookie), between servers as `Authorization: Bearer`.
+- Every request not coming from this machine's own browser needs a sign-in. The **access
+  key** (`qb remote key`) is only used to sign in: each browser then becomes a **device**
+  with its own name and token (HttpOnly, SameSite=Strict cookie; only a hash of it is kept
+  on the server), and the key itself never stays in the browser.
+- A device signs in to **read only** (sessions, board, costs; the default) or to **read and
+  run** (browser terminal, starting Claude, any change). Running needs HTTPS: over plain HTTP
+  a device can only read, unless the server was started with `--allow-http-run`, which you
+  should use only on a network that is already encrypted (Tailscale, WireGuard).
+  An SSH tunnel (`ssh -L 8765:127.0.0.1:8765 server`) counts as this machine's own browser.
+- A device unused for 14 days is signed out; using it renews it. `qb remote devices` lists
+  them, `qb remote revoke ID|NAME` (or **Machines → Sign out**) signs one out, `--all` all
+  of them, and `qb remote key --new` changes the key and signs everybody out.
+- Other Quirebook servers send the key as `Authorization: Bearer` and can only read.
 - Only the listed host names are accepted (protection against DNS rebinding); behind a
   reverse proxy (`tailscale serve`, nginx) the public name must be listed, and the proxy's
   requests still need the key.
 - The key, the host list, the other machines and the team template folders can only be
   changed from the machine's own browser or CLI.
-- The key gives full control of Claude Code on that machine, browser terminal included:
-  use it only on a private network (Tailscale, WireGuard, `ssh -L 8765:127.0.0.1:8765 server`),
-  with HTTPS when the network is not already encrypted.
+- A device that can run has full control of Claude Code on that machine, browser terminal
+  included: use remote access only on a private network (Tailscale, WireGuard, SSH tunnel).
 
 `qb remote add office https://office.tailnet.ts.net:8765 <its key>` (or **Machines → Add a
 machine**) shows, on the Machines page and with `qb remote status`, the open sessions and
@@ -515,7 +526,7 @@ quirebook/projinit.py  project initialisation from templates (quirebook/template
 quirebook/handoff.py   context handoff to a new session
 quirebook/tree.py      session tree: forks, handoffs, subprocesses, subagents
 quirebook/knowledge.py sharing in .quirebook/: session cards, machines, team
-quirebook/remote.py    remote access (key, hosts) and other machines
+quirebook/remote.py    remote access (key, devices, hosts) and other machines
 quirebook/reorg.py     tidy-up suggestions
 quirebook/cli_ext.py   commands for tree, sharing, machines, remote, team, reorg
 quirebook/retention.py retention: cleanupPeriodDays and expiries
