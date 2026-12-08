@@ -11,7 +11,7 @@ from typing import Iterable
 from .parser import SessionSummary, parse_session
 from .paths import cache_dir, projects_dir
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8                  # 8: format counters (fmt_*) in every session
 
 
 
@@ -77,14 +77,20 @@ class Index:
         files = sorted(root.glob("*/*.jsonl")) if root.exists() else []
         for f in files:
             p = str(f)
+            try:
+                st = f.stat()
+            except OSError:
+                continue                    # deleted meanwhile
             found.add(p)
-            st = f.stat()
             if known.get(p) == (st.st_size, st.st_mtime):
                 stats["unchanged"] += 1
                 continue
             if progress:
                 progress(f)
-            self.upsert(parse_session(f))
+            try:
+                self.upsert(parse_session(f))
+            except OSError:
+                continue
             stats["updated" if p in known else "new"] += 1
         # archived copies whose original is gone: we index them in its place
         from . import archive

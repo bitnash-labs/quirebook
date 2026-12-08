@@ -61,14 +61,15 @@ def cost(model: str | None, usage: dict) -> float | None:
     if not name or not usage:
         return None
     p = PRICES[name]
-    inp = usage.get("input_tokens") or 0
-    read = usage.get("cache_read_input_tokens") or 0
-    write = usage.get("cache_creation_input_tokens") or 0
-    out = usage.get("output_tokens") or 0
-    cc = usage.get("cache_creation") or {}
-    w1h = cc.get("ephemeral_1h_input_tokens") or 0
+    num = lambda x: x if isinstance(x, (int, float)) and not isinstance(x, bool) else 0   # noqa: E731
+    inp = num(usage.get("input_tokens"))
+    read = num(usage.get("cache_read_input_tokens"))
+    write = num(usage.get("cache_creation_input_tokens"))
+    out = num(usage.get("output_tokens"))
+    cc = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+    w1h = num(cc.get("ephemeral_1h_input_tokens"))
     w5m = cc.get("ephemeral_5m_input_tokens")
-    w5m = (write - w1h) if w5m is None else w5m
+    w5m = (write - w1h) if w5m is None else num(w5m)
     if name == "claude-haiku-5-5" and inp + read + write > 100_000:
         p = HAIKU_55_LONG
     usd = (inp * p["in"] + w5m * p["in"] * 1.25 + w1h * p["in"] * 2 + read * p["read"] + out * p["out"]) / 1e6

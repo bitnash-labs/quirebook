@@ -38,6 +38,7 @@ To have `qb` available everywhere: `uv tool install --editable .`
 | `qb resume <id> [--fork] [--remote]` | resume the session in its folder (`--remote`: also from claude.ai/code and the Claude app) |
 | `qb tree [<id>] [--all]` | session tree: forks, handoffs, sessions started by others, subagents |
 | `qb stats --by project\|month\|day\|model` | aggregated statistics |
+| `qb doctor` | check that Claude Code's sessions are read correctly (format changes) |
 | `qb summarize <id>` | session summary made by Claude |
 | `qb summarize --all [--apply-title]` | summarise all new or changed sessions |
 | `qb summarize --stale` / `--force` / `--dry-run --transcript` | only the outdated ones / from scratch / preview |
@@ -149,6 +150,12 @@ alter it. If there is no graphical terminal, the buttons copy the command to the
 - `qb` reads them in streaming mode, discards huge records without parsing them (`api-request-blob`, …)
   and saves a summary in SQLite (`~/.cache/quirebook/index.db`). It only rereads
   changed files, so after the first scan it is instant.
+- The format is Claude Code's own and undocumented, so it can change with a new version.
+  A record of an unexpected shape never stops the reading: it is skipped and counted, along
+  with record types Quirebook does not know. `qb doctor` shows these counts for the last
+  14 days. If many records cannot be read, or conversations are no longer recognised, every
+  `qb` command and the **Today** page say so: titles, prompts, costs or summaries may then
+  be incomplete until Quirebook is updated.
 - **Title and tag** are changed by *appending* a line at the end of the file
   (`{"type":"custom-title",...}` / `{"type":"tag",...}`), as Claude does with `/rename`.
   The file is never rewritten. If the session is open at that moment, Claude may
@@ -516,6 +523,14 @@ uv run pytest
 
 Tests run on synthetic data in temporary folders and put a fake `claude` at the head of the `PATH`:
 the real Claude Code cannot start and `~/.claude` is never touched.
+
+`tests/fixtures/sessions` holds real sessions of several Claude Code versions, anonymised by
+`tests/fixtures/anonymize.py`: text, ids and paths are replaced, only the structure is kept, and
+the script refuses to write a copy in which any string of the original is left. Each must give
+the values in `tests/fixtures/expected.json`, and stay readable when its records are mangled.
+To add a newer version: `python tests/fixtures/anonymize.py <session.jsonl>`, then
+`QUIREBOOK_UPDATE_FIXTURES=1 uv run pytest tests/test_formats.py`, check the diff, and set
+`TESTED_VERSION` in `quirebook/parser.py`.
 
 ## Structure
 

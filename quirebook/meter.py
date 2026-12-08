@@ -53,41 +53,50 @@ class Meter:
                 d = json.loads(raw)
             except ValueError:
                 continue
-            if d.get("type") == "cost-state":
-                self.recorded_cost = d.get("totalCostUSD")
+            if not isinstance(d, dict):
                 continue
-            if d.get("type") != "assistant" or d.get("isSidechain"):
-                continue
-            m = d.get("message") or {}
-            mid = m.get("id")
-            if mid in self.seen:
-                continue
-            if mid:
-                self.seen.add(mid)
-            u = m.get("usage") or {}
-            model = m.get("model")
-            if model and model.startswith("<"):          # synthetic responses, no cost
-                continue
-            ctx = (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + \
-                  (u.get("cache_creation_input_tokens") or 0)
-            if ctx:
-                self.context = ctx
-            self.model = model or self.model
-            self.last_ts = d.get("timestamp") or self.last_ts
-            if is_inherited(d, self.path.stem):     # already paid for by the originating session
-                self.inherited_cost += pricing.cost(model, u) or 0.0
-                continue
-            self.turns += 1
-            self.tokens_in += u.get("input_tokens") or 0
-            self.tokens_out += u.get("output_tokens") or 0
-            self.cache_read += u.get("cache_read_input_tokens") or 0
-            self.cache_write += u.get("cache_creation_input_tokens") or 0
-            c = pricing.cost(model, u)
-            if c is None:
-                self.unpriced += 1
-            else:
-                self.cost += c
+            try:
+                self._add(d)
+            except (TypeError, AttributeError, ValueError, KeyError):
+                continue                            # an unexpected shape: skip it
         return self
+
+    def _add(self, d: dict) -> None:
+        from .parser import _d, _n, _str
+        if d.get("type") == "cost-state":
+            v = d.get("totalCostUSD")
+            self.recorded_cost = v if _n(v) or v == 0 and isinstance(v, (int, float)) else None
+            return
+        if d.get("type") != "assistant" or d.get("isSidechain"):
+            return
+        m = _d(d.get("message"))
+        mid = _str(m.get("id"))
+        if mid in self.seen:
+            return
+        if mid:
+            self.seen.add(mid)
+        u = _d(m.get("usage"))
+        model = _str(m.get("model"))
+        if model and model.startswith("<"):          # synthetic responses, no cost
+            return
+        ti, tr, tw = _n(u.get("input_tokens")), _n(u.get("cache_read_input_tokens")), _n(u.get("cache_creation_input_tokens"))
+        if ti + tr + tw:
+            self.context = int(ti + tr + tw)
+        self.model = model or self.model
+        self.last_ts = _str(d.get("timestamp")) or self.last_ts
+        if is_inherited(d, self.path.stem):     # already paid for by the originating session
+            self.inherited_cost += pricing.cost(model, u) or 0.0
+            return
+        self.turns += 1
+        self.tokens_in += int(ti)
+        self.tokens_out += int(_n(u.get("output_tokens")))
+        self.cache_read += int(tr)
+        self.cache_write += int(tw)
+        c = pricing.cost(model, u)
+        if c is None:
+            self.unpriced += 1
+        else:
+            self.cost += c
 
     def totals(self) -> dict:
         return {"turns": self.turns, "tokens_in": self.tokens_in, "tokens_out": self.tokens_out,

@@ -459,6 +459,12 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
     def capabilities():
         return {"terminal": terminal.detect()}
 
+    @app.get("/api/format-health")
+    def format_health():
+        from .parser import format_health as health
+        idx.refresh()
+        return health(idx.all())
+
     @app.post("/api/sessions/{ref}/open")
     def open_in_terminal(ref: str, body: OpenIn):
         s = get(ref)

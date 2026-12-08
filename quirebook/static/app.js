@@ -178,7 +178,8 @@ function resumeButton(s, small = false, withExternal = false) {
 
 // ============================================================ TODAY
 async function viewHome() {
-  const [ss, tasks, ret, trash] = await Promise.all([loadSessions(), api("/api/tasks"), api("/api/retention"), api("/api/trash")]);
+  const [ss, tasks, ret, trash, health] = await Promise.all([loadSessions(), api("/api/tasks"), api("/api/retention"), api("/api/trash"),
+    api("/api/format-health").catch(() => ({ok: true}))]);
   refreshBadge(tasks);
   const real = ss.filter(s => s.n_prompts > 0);
   const live = real.filter(s => s.live);
@@ -188,6 +189,8 @@ async function viewHome() {
   const expiring = ret.soonest.filter(x => x.days_left < 30 && !x.archived);
   const onlyArch = ss.filter(s => s.archive_state === "archive_only");
   const attention = [];
+  if (!health.ok) attention.push(`<div class="list-row"><div class="grow"><b>Claude Code's session format seems to have changed</b>
+      <div class="meta">${health.problems.map(esc).join(" · ")}. Titles, prompts, costs or summaries may be incomplete: update Quirebook (details: <code>qb doctor</code>).</div></div></div>`);
   if (tasks.needs_summary.length) attention.push(`<div class="list-row"><div class="grow"><b>${plural(tasks.needs_summary.length, "session", "sessions")} without an up-to-date summary</b>
       <div class="meta">Without a summary they don't show up among pending tasks and search finds less.</div></div>
       <button data-act="bulk-summary">Summarise (haiku)</button></div>`);

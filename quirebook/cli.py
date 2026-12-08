@@ -105,6 +105,12 @@ def load(args) -> Index:
     if res["archived"] or res["synced"]:
         print(f"Auto-archive: {len(res['archived'])} new, {len(res['synced'])} updated",
               file=sys.stderr)
+    if getattr(args, "func", None) is not cmd_doctor:
+        from .parser import format_health
+        h = format_health(idx.all())
+        if not h["ok"]:
+            print("Warning: Claude Code's session format seems to have changed: some information may be "
+                  "missing (qb doctor)", file=sys.stderr)
     return idx
 
 
@@ -389,6 +395,26 @@ def cmd_status(args):
     state.set_status(s.session_id, None if args.status == "auto" else args.status)
     status, source = tasks.effective_status(s, state.get(s.session_id))
     print(f"{s.session_id[:8]}: {status or '-'} ({source})")
+
+
+def cmd_doctor(args):
+    from .parser import format_health
+    idx = load(args)
+    h = format_health(idx.all())
+    print(f"Sessions of the last {h['days']} days: {h['sessions']}, records read: {h['records']}, "
+          f"unreadable: {h['broken']}")
+    print(f"Claude Code version: {h['newest_version'] or '-'} (newest tested with Quirebook: {h['tested_version']})")
+    if h["unknown_types"]:
+        print("New kinds of records (ignored, usually harmless): "
+              + ", ".join(f"{k} ×{n}" for k, n in h["unknown_types"].items()))
+    if h["ok"]:
+        print("✓ Sessions are read as expected.")
+        return
+    for p in h["problems"]:
+        print("✗ " + p)
+    print("Claude Code's format seems to have changed: titles, prompts, costs or summaries may be "
+          "incomplete. Update Quirebook, or report it with the output of this command.")
+    sys.exit(1)
 
 
 def cmd_note(args):
@@ -1093,6 +1119,9 @@ def build_parser() -> argparse.ArgumentParser:
     tr = tsub.add_parser("rm")
     tr.add_argument("key")
     sp.set_defaults(func=cmd_template)
+
+    sp = sub.add_parser("doctor", help="check that Claude Code's sessions are read correctly")
+    sp.set_defaults(func=cmd_doctor)
 
     sp = sub.add_parser("stats", help="aggregate statistics")
     sp.add_argument("--by", choices=["project", "month", "day", "model"], default="project")

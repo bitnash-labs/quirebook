@@ -1,0 +1,238 @@
+{
+ "089cb147-7bbc-326d-c382-485190112e0e": {
+  "context_tokens": 59171,
+  "cost_estimated": false,
+  "cost_usd": 4.767144,
+  "files_edited": 3,
+  "first_ts": "2026-11-01T09:24:13.882Z",
+  "fmt_broken": 0,
+  "fmt_records": 280,
+  "fmt_unknown": {},
+  "forked_from": 0,
+  "has_title": true,
+  "inherited_cost": 0.0,
+  "last_ts": "2026-11-01T18:54:06.586Z",
+  "models": {
+   "claude-opus-5-5": 26
+  },
+  "n_assistant": 27,
+  "n_compactions": 1,
+  "n_prompts": 5,
+  "started_by": false,
+  "timeline": {
+   "answer": 9,
+   "compact": 1,
+   "prompt": 5,
+   "tool": 24
+  },
+  "tokens": [
+   52,
+   18317,
+   1732060,
+   83938
+  ],
+  "tools": {
+   "Bash": 21,
+   "Write": 3
+  },
+  "version": "2.1.316"
+ },
+ "1e19a243-64e8-2481-a7e2-d8e8f61c83ee": {
+  "context_tokens": 725120,
+  "cost_estimated": false,
+  "cost_usd": 11.473884,
+  "files_edited": 10,
+  "first_ts": "2026-12-05T16:07:23.803Z",
+  "fmt_broken": 0,
+  "fmt_records": 329,
+  "fmt_unknown": {},
+  "forked_from": 2,
+  "has_title": true,
+  "inherited_cost": 4.402996,
+  "last_ts": "2026-12-05T22:04:11.340Z",
+  "models": {
+   "claude-opus-5-5": 70
+  },
+  "n_assistant": 70,
+  "n_compactions": 0,
+  "n_prompts": 5,
+  "started_by": false,
+  "timeline": {
+   "answer": 22,
+   "prompt": 5,
+   "tool": 70
+  },
+  "tokens": [
+   16,
+   5014,
+   5741409,
+   12726
+  ],
+  "tools": {
+   "AskUserQuestion": 1,
+   "Bash": 52,
+   "Read": 4,
+   "ToolSearch": 1,
+   "WebSearch": 2,
+   "Write": 10
+  },
+  "version": "2.1.337"
+ },
+ "522340a5-711b-acae-9ca5-7936b3396b2c": {
+  "context_tokens": 53259,
+  "cost_estimated": false,
+  "cost_usd": 117.501988,
+  "files_edited": 1,
+  "first_ts": "2026-10-23T17:13:01.352Z",
+  "fmt_broken": 0,
+  "fmt_records": 269,
+  "fmt_unknown": {},
+  "forked_from": 0,
+  "has_title": true,
+  "inherited_cost": 0.0,
+  "last_ts": "2026-11-07T17:06:08.696Z",
+  "models": {
+   "claude-opus-5-5": 35
+  },
+  "n_assistant": 35,
+  "n_compactions": 1,
+  "n_prompts": 8,
+  "started_by": false,
+  "timeline": {
+   "answer": 12,
+   "compact": 1,
+   "prompt": 8,
+   "tool": 29
+  },
+  "tokens": [
+   70,
+   17525,
+   2523451,
+   64248
+  ],
+  "tools": {
+   "Bash": 27,
+   "TaskStop": 1,
+   "Write": 1
+  },
+  "version": "2.1.316"
+ },
+ "852ef518-efe6-89bf-8ccf-d2a6d999e7a4": {
+  "context_tokens": 75126,
+  "cost_estimated": false,
+  "cost_usd": 0.740793,
+  "files_edited": 1,
+  "first_ts": "2026-11-06T18:26:41.422Z",
+  "fmt_broken": 0,
+  "fmt_records": 170,
+  "fmt_unknown": {},
+  "forked_from": 0,
+  "has_title": true,
+  "inherited_cost": 0.0,
+  "last_ts": "2026-11-29T12:57:15.722Z",
+  "models": {
+   "claude-opus-5-5": 24
+  },
+  "n_assistant": 25,
+  "n_compactions": 0,
+  "n_prompts": 3,
+  "started_by": true,
+  "timeline": {
+   "answer": 5,
+   "prompt": 3,
+   "tool": 21
+  },
+  "tokens": [
+   48,
+   11254,
+   1346765,
+   77208
+  ],
+  "tools": {
+   "Bash": 20,
+   "Write": 1
+  },
+  "version": "2.1.332"
+ },
+ "c1039b30-5ce8-2d6f-4a83-f651cbc6310d": {
+  "context_tokens": 78451,
+  "cost_estimated": false,
+  "cost_usd": 3.014573,
+  "files_edited": 13,
+  "first_ts": "2026-11-17T18:29:19.710Z",
+  "fmt_broken": 0,
+  "fmt_records": 253,
+  "fmt_unknown": {},
+  "forked_from": 0,
+  "has_title": true,
+  "inherited_cost": 0.0,
+  "last_ts": "2026-11-21T10:09:57.490Z",
+  "models": {
+   "claude-opus-4-8": 33,
+   "claude-opus-5-5": 2
+  },
+  "n_assistant": 35,
+  "n_compactions": 0,
+  "n_prompts": 5,
+  "started_by": false,
+  "timeline": {
+   "answer": 18,
+   "prompt": 5,
+   "tool": 29
+  },
+  "tokens": [
+   72,
+   34683,
+   1900583,
+   106054
+  ],
+  "tools": {
+   "Bash": 6,
+   "Edit": 8,
+   "Write": 15
+  },
+  "version": "2.1.326"
+ },
+ "ff6102fa-5997-4133-f276-d2cdb2743590": {
+  "context_tokens": 265797,
+  "cost_estimated": false,
+  "cost_usd": 4.694167,
+  "files_edited": 7,
+  "first_ts": "2026-12-02T19:35:38.772Z",
+  "fmt_broken": 0,
+  "fmt_records": 259,
+  "fmt_unknown": {},
+  "forked_from": 0,
+  "has_title": true,
+  "inherited_cost": 0.0,
+  "last_ts": "2026-12-02T21:56:03.238Z",
+  "models": {
+   "claude-opus-5-5": 33
+  },
+  "n_assistant": 33,
+  "n_compactions": 1,
+  "n_prompts": 6,
+  "started_by": false,
+  "timeline": {
+   "answer": 14,
+   "compact": 1,
+   "prompt": 6,
+   "tool": 30
+  },
+  "tokens": [
+   74,
+   63772,
+   3381882,
+   204686
+  ],
+  "tools": {
+   "Bash": 17,
+   "Read": 2,
+   "Skill": 1,
+   "ToolSearch": 1,
+   "WebSearch": 1,
+   "Write": 8
+  },
+  "version": "2.1.332"
+ }
+}
