@@ -70,6 +70,39 @@ def card(c) -> dict | None:
     return out
 
 
+CARD_ID = re.compile(r"^[0-9a-f]{6,32}$")
+BOARD_COLUMNS = ("backlog", "todo", "doing", "blocked", "done")
+
+
+def person(p) -> dict | None:
+    if not isinstance(p, dict) or not text(p.get("id"), 80):
+        return None
+    return {"id": text(p.get("id"), 80), "name": text(p.get("name"), 120)}
+
+
+def board_card(c) -> dict | None:
+    """A team board card read from a repository."""
+    if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not CARD_ID.match(c["id"]) \
+            or not text(c.get("updated_at"), 40):
+        return None
+    deleted = c.get("deleted") is True
+    if not deleted and not text(c.get("title"), 300):
+        return None
+    return {
+        "id": c["id"], "deleted": deleted,
+        "title": text(c.get("title"), 300), "notes": text(c.get("notes"), 5000),
+        "col": c.get("col") if c.get("col") in BOARD_COLUMNS else "backlog",
+        "position": number(c.get("position")) or 0.0,
+        "assignee": person(c.get("assignee")), "author": person(c.get("author")),
+        "updated_by": person(c.get("updated_by")),
+        "sessions": [x for x in (c.get("sessions") if isinstance(c.get("sessions"), list) else [])[:50]
+                     if session_id(x)],
+        "source_session": session_id(c.get("source_session")),
+        "created_at": text(c.get("created_at"), 40), "updated_at": text(c.get("updated_at"), 40),
+        "done_at": text(c.get("done_at"), 40),
+    }
+
+
 def machine_entry(m) -> dict | None:
     if not isinstance(m, dict):
         return None

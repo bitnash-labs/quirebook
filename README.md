@@ -62,7 +62,7 @@ To have `qb` available everywhere: `uv tool install --editable .`
 | `qb trash ls` / `restore <id>` / `purge [<id>] [--older-than N]` | trash management |
 | `qb share [status\|on\|off\|sync\|set] [project]` | team sharing of session cards (no transcripts) in the project's `.quirebook/`; `set --policy --costs --transcripts --mine` |
 | `qb publish <id> [--preview] [--undo]` | review rule: share (or stop sharing) a session's card after seeing it |
-| `qb board [ls\|proposals\|accept\|add\|mv\|rm\|start]` | the board: cards fed by your sessions |
+| `qb board [ls\|proposals\|accept\|add\|mv\|rm\|start\|claim\|unclaim\|share]` | the board: cards fed by your sessions, and the team's (`--people`: one lane per person) |
 | `qb private <id>… [--undo]` | never share these sessions |
 | `qb continue <id> [project]` | continue here a session from another machine (from its card) |
 | `qb team [project]` / `qb team --templates DIR…` | who works on the project / shared template folders |
@@ -172,7 +172,8 @@ next steps, open questions, topics.
 
 The **Board** (`qb board`) is your work as cards in five columns: *Backlog*, *To do*,
 *In progress*, *Blocked*, *Done*. Sessions are the log of how work was done; cards are the
-work itself. Only you see this board (sharing it with the team comes later).
+work itself. Your cards are yours only; in a shared project, cards can also be **team
+cards** (see *Team board* below).
 
 - **Proposals**: the open next steps of your summaries (sessions in progress or blocked) are
   offered as cards: **+ Backlog**, **+ To do**, or **✕** if it is not a task (`qb board proposals`,
@@ -186,9 +187,39 @@ work itself. Only you see this board (sharing it with the team comes later).
 - **Suggested moves**: when the summary of the card's last session says *completed* or
   *blocked*, or the step it came from is ticked off, the card proposes **→ Done?** /
   **→ Blocked?** with the reason. It never moves by itself.
-- **Work in progress limit**: *In progress* shows `n / 3` and warns above it
-  (`"wip_limit"` in Quirebook's `settings.json`).
+- **Work in progress limit**: *In progress* shows `yours: n / 3` and warns above it
+  (`"wip_limit"` in Quirebook's `settings.json`; the team board has its own rule per project).
 - Done cards older than 14 days are hidden (a link shows them).
+
+### Team board
+
+In a shared project a card can be a **team card**: everyone in the project sees it on their
+own board, synced on the same branch `quirebook` as the session cards (`board/<card-id>.json`;
+`.quirebook/board/` with folder storage). The code branch is never touched.
+
+- **Which cards**: with the rule `review`, a card stays yours until you tick *On the team board*
+  (card dialog, `qb board share <card>`, `qb board add … --team`); with `auto`, every new card of
+  the project (and every accepted proposal) is a team card; with `off`, nothing is shared or read.
+  *On the team board* unticked deletes it for the others; you keep it as a personal card.
+- **I'll take it** (`qb board claim <card>`): the card shows your initials and the team sees it
+  is yours. **▶ Start** on a team card nobody has takes it for you. Taking a card someone else
+  has, or starting one, is asked first (`--force` in the CLI); `qb board unclaim` gives it back.
+- **People** (button next to *Columns*, `qb board ls --people`): one lane per person (you, the
+  people of the team cards, *Nobody yet*) with the same five columns. Drop a team card in
+  someone's lane to give it to them, in *Nobody yet* to give it back.
+- **Work in progress per person**: the team rule `wip_limit` (default 3, `0` = no limit;
+  *Team rules* or `qb share set --wip 2`). Going over it is asked, never blocked; the lane says
+  *over the limit*. Taking someone's card and going over the limit are two separate questions.
+- **Merging**: every card is one file, and the most recent change wins. A deleted team card
+  leaves a marker so that it disappears for everyone. The card shows who changed it last.
+- **What a team card holds**: title, notes (secret formats `[redacted]`), column, position,
+  assignee, author, who changed it last and when, and the sessions on it whose own card is
+  shared. Never conversations, costs or paths. Who you are: git `user.name`, and an id derived
+  from git `user.email` (a hash: the address is never written), the same on all your machines.
+- While the board is open, Quirebook fetches the team's changes at most every minute and sends
+  yours right after each change (with automatic sync, after you confirmed the remote once).
+- ▶ Start on a card a teammate worked on puts the summary of their shared session in the
+  first message: who did it, goal, outcome, open steps, branch.
 
 The **By session** tab is the previous pending view: `qb todo` shows the sessions whose
 summary says *in progress* or *blocked* (blocked ones first), with next steps to tick off,
@@ -338,6 +369,7 @@ change them at any time; project page → *Team rules*, or `qb share set`):
 | `show_costs` | off | cost and tokens on the cards and per person (`qb share set --costs on`) |
 | `allow_transcripts` | off | whole conversations on explicit request (not available yet) |
 | `storage` | `branch` | `branch`: git branch `quirebook`, synced by Quirebook · `folder`: `.quirebook/` in the code (`qb share set --storage folder`) |
+| `wip_limit` | 3 | team board: cards in progress per person, `0` = no limit (`qb share set --wip 2`) |
 
 Each person can be **stricter for themselves**, never looser: *For me* on the project page or
 `qb share set --mine review|off|follow` (kept on this machine only).
@@ -389,6 +421,8 @@ The design is single-user first, team-ready:
 
 - shared session cards carry the author: the project page and `qb team` show who works on
   what, open steps and cost per person;
+- the **team board** (see *Board → Team board*): shared cards, "I'll take it", one lane per
+  person and a work-in-progress limit per person;
 - `qb team --templates /path/to/team-templates` (or **Machines → Team templates**) adds
   folders of shared project templates (e.g. a git repository everyone clones) to
   **+ New project**; with the same name, yours win over the team's, the team's over the built-in ones;
@@ -474,6 +508,7 @@ quirebook/projects.py  projects: git root/worktree, shared context, conflicts
 quirebook/costs.py     costs, context weight, tips
 quirebook/claude_status.py  plan limits, activity and settings from Claude Code's local caches
 quirebook/board.py   the board: cards, proposals from the summaries, start, suggested moves
+quirebook/teamboard.py the team board: team cards on the branch, merging, claims, WIP per person
 quirebook/safe.py    untrusted input from other machines/people; secret scrubbing
 quirebook/gitsync.py the cards branch "quirebook": plumbing writes, fetch, push, status
 quirebook/projinit.py  project initialisation from templates (quirebook/templates/projects/)

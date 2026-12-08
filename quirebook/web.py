@@ -124,6 +124,7 @@ class TeamIn(BaseModel):
     personal: str | None = None    # your own limit: "" = follow the project, else off|review|auto
     storage: str | None = None     # branch | folder
     sync_mode: str | None = None   # auto | manual (yours, all projects)
+    wip_limit: int | None = None   # team board: cards in progress per person (0 = no limit)
 
 
 class SyncIn(BaseModel):
@@ -141,11 +142,27 @@ class CardIn(BaseModel):
     col: str = "backlog"
     root: str | None = None
     clear_root: bool = False
+    team: bool | None = None       # on the team board of its project (None: the project's default)
+
+
+class PersonIn(BaseModel):
+    id: str
+    name: str | None = None
 
 
 class MoveIn(BaseModel):
     col: str
     before: str | None = None
+    assign: bool = False           # also give it to `assignee` (dropped in someone's lane)
+    assignee: PersonIn | None = None
+    force: bool = False            # taking it from the person who has it: asked first
+    over_wip: bool = False         # going over the WIP limit: asked first
+
+
+class ClaimIn(BaseModel):
+    take: bool = True              # False: give it back (nobody has it)
+    force: bool = False
+    over_wip: bool = False
 
 
 class ProposalIn(BaseModel):
@@ -794,8 +811,11 @@ def create_app(remote_mode: bool = False) -> FastAPI:
             if not Path(ns.cwd).is_dir():
                 raise FileNotFoundError(f"The folder {ns.cwd} does not exist")
             if body.work_item:
-                from . import board
-                board.link(state, body.work_item, ns.session_id)
+                from . import board, teamboard
+                it = board.get(state, body.work_item)
+                board.link(state, it["id"], ns.session_id, by=teamboard.me(it["root"]))
+                if it["team"]:
+                    _board_changed(it["root"])
             if body.parent_remote:
                 state.add_link(ns.session_id, body.parent_remote, "handoff")
             if body.parent_id:
@@ -883,11 +903,16 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         registered = [p["root"] for p in state.registered_projects()]
         return projects.group(idx.all(), registered, state.assigned())
 
-    def _net_sync(root: str, force: bool = False) -> None:
+    net_again: set[str] = set()
+
+    def _net_sync(root: str, force: bool = False, every: float = NET_EVERY) -> None:
         """Fetch + push of the cards branch, in the background (never blocks a page)."""
         from . import knowledge
-        if root in net_running or (not force and (knowledge.sync_mode() == "manual"
-                                                  or _time.time() - net_last.get(root, 0) < NET_EVERY)):
+        if root in net_running:
+            if force:
+                net_again.add(root)       # a change made while syncing: once more right after
+            return
+        if not force and (knowledge.sync_mode() == "manual" or _time.time() - net_last.get(root, 0) < every):
             return
         if not knowledge.is_shared(root) or knowledge.team_settings(root)["storage"] != "branch":
             return
@@ -901,6 +926,9 @@ def create_app(remote_mode: bool = False) -> FastAPI:
                 knowledge._net.setdefault(root, {}).update(error=str(e))
             finally:
                 net_running.discard(root)
+                if root in net_again:
+                    net_again.discard(root)
+                    _net_sync(root, force=True)
         threading.Thread(target=run, daemon=True).start()
 
     def _share_sync():
@@ -993,7 +1021,7 @@ def create_app(remote_mode: bool = False) -> FastAPI:
             settings = knowledge.set_team_settings(body.root, share_policy=body.share_policy,
                                                    show_costs=body.show_costs,
                                                    allow_transcripts=body.allow_transcripts,
-                                                   storage=body.storage)
+                                                   storage=body.storage, wip_limit=body.wip_limit)
             if body.personal is not None:
                 knowledge.set_personal_policy(body.root, body.personal or None)
             if body.sync_mode:
@@ -1098,52 +1126,142 @@ def create_app(remote_mode: bool = False) -> FastAPI:
                    for s in group}
         return board, ss, root_of
 
+    BOARD_NET_EVERY = 60                # while the board is open: the team's changes within a minute
+
+    def _board_changed(root: str | None) -> None:
+        """A team card changed here: onto the branch now, to the team in the background."""
+        from . import knowledge
+        if not root or not knowledge.is_shared(root):
+            return
+        try:
+            knowledge.sync_project(root, _groups().get(root, []), state, state.all_links(), wait=False)
+        except OSError:
+            return
+        _net_sync(root, force=True)       # if one is running, it runs once more right after
+
     @app.get("/api/board")
     def board_view(all_done: bool = False):
+        from . import knowledge, teamboard
         board, ss, root_of = _board_data()
+        projects_ = sorted({r for r in root_of.values() if r})
+        for root in {r for r in projects_ if r.startswith("/") and Path(r).is_dir()}:
+            if teamboard.shareable(root):               # the team's cards in, before showing them
+                try:
+                    knowledge.sync_project(root, _groups().get(root, []), state, state.all_links(), wait=False)
+                except Exception:
+                    pass
+                _net_sync(root, every=BOARD_NET_EVERY)
         live = trash.live_session_ids()
         live |= {s.session_id for s in ss if actions.is_probably_live(s, live)}
         v = board.view(ss, state, live, root_of, None if all_done else board.DONE_VISIBLE_DAYS)
         from .archive import settings
         v["wip_limit"] = settings().get("wip_limit", 3)
-        v["projects"] = sorted({r for r in root_of.values() if r})
-        return v
+        v["projects"] = sorted(set(projects_) | {c["root"] for col in v["columns"] for c in col["cards"] if c["root"]})
+        return teamboard.decorate(v, state)
 
     def _board_call(fn, *a, **kw):
+        from . import teamboard
         try:
             return fn(*a, **kw)
+        except teamboard.Taken as e:
+            raise HTTPException(409, {"message": str(e), "ask": f"{e}. Take it anyway?", "flag": "force"})
         except LookupError as e:
             raise HTTPException(404, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))
 
+    def _wip_or_409(item_id: str, col: str | None = None, person: dict | None = None, force: bool = False):
+        from . import teamboard
+        msg = None if force else _board_call(teamboard.wip_warning, state, item_id, col, person)
+        if msg:
+            raise HTTPException(409, {"message": msg, "ask": msg + " (Go over the limit?)", "flag": "over_wip"})
+
     @app.post("/api/board/cards")
     def board_add(body: CardIn):
-        from . import board
-        return _board_call(board.add, state, body.title or "", body.col, body.root or None, body.notes)
+        from . import board, teamboard
+        root = body.root or None
+        team = body.team if body.team is not None else teamboard.default_team(root)
+        if team and not teamboard.shareable(root):
+            raise HTTPException(400, "Sharing is off for this project (team rules)" if root
+                                else "Choose a project: team cards belong to a project")
+        it = _board_call(board.add, state, body.title or "", body.col, root, body.notes,
+                         team=team, author=teamboard.me(root))
+        if it["team"]:
+            _board_changed(root)
+        return it
 
     @app.post("/api/board/cards/{item_id}")
     def board_update(item_id: str, body: CardIn):
-        from . import board
-        return _board_call(board.update, state, item_id, body.title, body.notes,
-                           body.root or None, body.clear_root)
+        from . import board, teamboard
+        it = _board_call(board.get, state, item_id)
+        if body.team is False and it["team"]:           # off the team board first (keeps its project)
+            it = _board_call(teamboard.set_team, state, it["id"], False)
+            _board_changed(it["root"])
+        it = _board_call(board.update, state, it["id"], body.title, body.notes,
+                         body.root or None, body.clear_root, by=teamboard.me(it["root"]))
+        if body.team and not it["team"]:
+            it = _board_call(teamboard.set_team, state, it["id"], True)
+        if it["team"]:
+            _board_changed(it["root"])
+        return it
 
     @app.post("/api/board/cards/{item_id}/move")
     def board_move(item_id: str, body: MoveIn):
-        from . import board
-        return _board_call(board.move, state, item_id, body.col, body.before)
+        from . import board, teamboard
+        it = _board_call(board.get, state, item_id)
+        person = body.assignee.model_dump() if body.assign and body.assignee else None
+        if body.assign and it["team"]:
+            if person and it["assignee_id"] and it["assignee_id"] != person["id"] \
+                    and it["assignee_id"] != teamboard.me(it["root"])["id"] and not body.force:
+                raise HTTPException(409, {"message": f"{it['assignee_name']} has this card",
+                                          "ask": f"{it['assignee_name']} has this card. Give it to "
+                                                 f"{person.get('name') or 'nobody'} anyway?", "flag": "force"})
+            if person:
+                _wip_or_409(it["id"], body.col, person, body.over_wip)
+            _board_call(teamboard.assign, state, it["id"], person, True)
+        elif body.assign and person and person["id"] not in (teamboard.me(it["root"])["id"],):
+            raise HTTPException(400, "Personal cards are only yours: put it on the team board to give it to someone")
+        else:
+            _wip_or_409(it["id"], body.col, None, body.over_wip)
+        it = _board_call(board.move, state, it["id"], body.col, body.before, by=teamboard.me(it["root"]))
+        if it["team"]:
+            _board_changed(it["root"])
+        return it
+
+    @app.post("/api/board/cards/{item_id}/claim")
+    def board_claim(item_id: str, body: ClaimIn):
+        """I'll take it (take=False: give it back)."""
+        from . import board, teamboard
+        it = _board_call(board.get, state, item_id)
+        who = teamboard.me(it["root"])
+        if body.take:
+            if it["team"] and it["assignee_id"] and it["assignee_id"] != who["id"] and not body.force:
+                _board_call(teamboard.assign, state, it["id"], who)        # raises Taken: asked first
+            _wip_or_409(it["id"], None, who, body.over_wip)
+        it = _board_call(teamboard.assign, state, it["id"], who if body.take else None, body.force)
+        _board_changed(it["root"])
+        return it
 
     @app.post("/api/board/cards/{item_id}/delete")
     def board_delete(item_id: str):
-        from . import board
-        _board_call(board.remove, state, item_id)
+        from . import board, teamboard
+        it = _board_call(board.get, state, item_id)
+        _board_call(board.remove, state, it["id"], by=teamboard.me(it["root"]))
+        if it["team"]:
+            _board_changed(it["root"])
         return {"deleted": item_id}
 
     @app.post("/api/board/proposals/accept")
     def board_accept(body: ProposalIn):
         board, ss, root_of = _board_data()
+        from . import teamboard
         s = get(body.session_id)
-        return _board_call(board.accept, state, s, body.key, root_of.get(s.session_id), body.col)
+        root = root_of.get(s.session_id)
+        it = _board_call(board.accept, state, s, body.key, root, body.col)
+        if teamboard.default_team(root):                # project rule "auto": straight to the team
+            it = _board_call(teamboard.set_team, state, it["id"], True)
+            _board_changed(root)
+        return it
 
     @app.post("/api/board/proposals/dismiss")
     def board_dismiss(body: ProposalIn):
@@ -1160,8 +1278,17 @@ def create_app(remote_mode: bool = False) -> FastAPI:
         linked = [by_id[x] for x in board.links(state).get(it["id"], []) if x in by_id]
         source = by_id.get(it["source_session"]) if it["source_session"] else None
         cwd = it["root"] or (source.cwd if source else None) or (linked[-1].cwd if linked else None)
+        from . import knowledge, teamboard
+        shared = []
+        if it["team"] and it["root"]:
+            by_card = {c["session_id"]: c for c in knowledge.cards(it["root"])}
+            shared = [by_card[x] for x in board.team_sessions(it) if x in by_card and x not in by_id]
+        who = teamboard.me(it["root"])
         return {"work_item": it["id"], "cwd": cwd or "", "name": it["title"][:80],
-                "prompt": board.start_prompt(it, linked, source, state)}
+                "prompt": board.start_prompt(it, linked, source, state, shared),
+                "taken_by": it["assignee_name"] if it["team"] and it["assignee_id"]
+                and it["assignee_id"] != who["id"] else None,
+                "wip": teamboard.wip_warning(state, it["id"], "doing", who if it["team"] else None)}
 
     @app.post("/api/project/share")
     def project_share(body: ShareIn):

@@ -87,6 +87,17 @@
   .bcard .bt { font-weight: 600; overflow-wrap: anywhere; }
   .bsug { margin-top: 6px; font-size: 12.5px; background: var(--accent-soft); border-radius: 6px; padding: 4px 6px; }
   .bempty { padding: 10px 4px; text-align: center; }
+  .bcard.is-team { border-top: 3px solid var(--accent); }
+  .chip.team { background: var(--accent-soft); color: var(--accent); }
+  .avatar { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--chip); border: 1px solid var(--line); font-size: 10.5px; font-weight: 700; flex: none; }
+  .avatar.me { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .lanes { display: grid; grid-template-columns: 170px repeat(5, minmax(190px, 1fr)); gap: 8px; margin-top: 14px; overflow-x: auto; align-items: stretch; }
+  .lanes .lhead { padding: 2px 6px; font-size: 13px; }
+  .lanes .lname { display: flex; gap: 8px; align-items: flex-start; padding: 8px 4px; border-top: 1px solid var(--line); }
+  .lanes .lcell { min-height: 90px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; background: transparent; padding: 4px 10px; }
+  .seg button.sel { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   details.proposals summary { cursor: pointer; }
   .psess { margin: 10px 0 4px; } .prow { display: flex; gap: 6px; align-items: center; padding: 3px 0 3px 12px; font-size: 13.5px; }
   details.team-settings { margin: 10px 0; } details.team-settings summary { cursor: pointer; }
@@ -382,7 +393,10 @@ function ago(ts) {
 async function api(path, opts = {}) {
   const r = await fetch(path, {headers: {"Content-Type": "application/json", "X-Quirebook": "1"}, ...opts});
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.detail || r.statusText);
+  if (!r.ok) {
+    const d = body.detail, e = new Error((typeof d === "string" ? d : d?.message) || r.statusText);
+    e.status = r.status; e.detail = d; throw e;
+  }
   return body;
 }
 const post = (path, body = {}) => api(path, {method: "POST", body: JSON.stringify(body)});
@@ -1673,8 +1687,50 @@ async function viewUsage() {
 // ============================================================ BOARD (cards fed by the sessions)
 S.boardProject = S.boardProject || "";
 S.boardTab = S.boardTab || "board";
+S.boardGroup = localStorage.getItem("quirebook.boardGroup") || "columns";   // columns | people
 S.boardAllDone = false;
 let boardData = null;
+
+// A change the server wants confirmed first (409 with "ask"): over the WIP limit, someone else's card
+// Each question is asked on its own (someone else's card, then the limit): one OK covers one.
+async function postAsk(path, body = {}) {
+  for (let i = 0; i < 3; i++) {
+    try { return await post(path, body); }
+    catch (e) {
+      if (e.status !== 409 || !e.detail?.ask || !e.detail.flag) throw e;
+      if (!confirm(e.detail.ask)) return null;
+      body = {...body, [e.detail.flag]: true};
+    }
+  }
+  return null;
+}
+
+const initials = n => (n || "?").split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("");
+const avatar = (p, cls = "") => p ? `<span class="avatar ${cls}" title="${esc(p.name || "")}">${esc(initials(p.name))}</span>` : "";
+
+function boardCard(c) {
+  return `<div class="bcard ${c.live ? "is-live" : ""} ${c.team ? "is-team" : ""}" draggable="true" data-card="${esc(c.id)}" tabindex="0" title="Drag to another column · click to open">
+      <div class="bt">${c.live ? `<span class="live" title="A session on this card is open now">●</span> ` : ""}${esc(c.title)}</div>
+      <div class="meta row" style="gap:6px;margin-top:4px">
+        ${c.team ? `<span class="chip team" title="On the team board: the team sees it">team</span>` : ""}
+        ${c.project ? `<span class="chip">${esc(c.project)}</span>` : ""}
+        ${c.sessions.length ? `<span title="Your sessions that worked on it">${plural(c.sessions.length, "session", "sessions")}</span>` : ""}
+        ${c.team_sessions?.length ? `<span title="${esc(c.team_sessions.map(s => (s.title || s.session_id) + (s.author ? " · " + s.author : "")).join("\n"))}">+${c.team_sessions.length} by the team</span>` : ""}
+        ${c.cost_usd ? `<span>${fmtUsd(c.cost_usd)}</span>` : ""}
+        ${c.source && !c.sessions.length ? `<span title="The session it came from">from “${esc(c.source.title.slice(0, 30))}”</span>` : ""}
+        ${c.team ? `<span class="spacer"></span>${c.assignee ? avatar(c.assignee, c.mine ? "me" : "") : ""}` : ""}
+      </div>
+      ${c.changed_by_other ? `<div class="meta" style="margin-top:3px">changed by ${esc(c.changed_by_other)} ${ago(c.updated_at)}</div>` : ""}
+      ${c.suggest && c.mine ? `<div class="bsug">→ <b>${esc(label(c.suggest.col))}</b>? <span class="meta">${esc(c.suggest.reason)}</span>
+        <button class="small" data-bmove="${esc(c.id)}" data-col="${esc(c.suggest.col)}">Move</button></div>` : ""}
+      ${c.col !== "done" ? `<div class="row" style="margin-top:6px;gap:6px">
+        ${c.live && c.sessions.length ? `<a class="link" href="#/session/${esc(c.sessions.find(s => s.live)?.session_id || c.sessions[0].session_id)}">open its session</a>`
+          : `<button class="small primary" data-bstart="${esc(c.id)}" title="Opens Claude on this task: the first message has the task and the context of its previous sessions">▶ Start</button>`}
+        ${c.team && !c.assignee ? `<button class="small" data-bclaim="${esc(c.id)}" title="Take this card: the team sees it is yours">I'll take it</button>` : ""}
+        ${c.team && c.taken_by_other ? `<span class="meta">${esc(c.assignee.name)} is on it</span>` : ""}
+      </div>` : ""}
+    </div>`;
+}
 
 async function viewBoard() {
   if (S.boardTab === "sessions") return viewTasks(true);
@@ -1683,31 +1739,20 @@ async function viewBoard() {
   const inProj = c => !proj || c.root === proj;
   const projs = v.projects;
   const props = v.proposals.filter(p => !proj || p.root === proj);
-  const doing = v.columns.find(c => c.key === "doing").cards.filter(inProj).length;
+  const anyTeam = v.columns.some(col => col.cards.some(c => c.team));
+  const people = S.boardGroup === "people";
   const bySession = {};
   props.forEach(p => (bySession[p.session_id] = bySession[p.session_id] || []).push(p));
-  const card = c => `<div class="bcard ${c.live ? "is-live" : ""}" draggable="true" data-card="${esc(c.id)}" tabindex="0" title="Drag to another column · click to open">
-      <div class="bt">${c.live ? `<span class="live" title="A session on this card is open now">●</span> ` : ""}${esc(c.title)}</div>
-      <div class="meta row" style="gap:6px;margin-top:4px">
-        ${c.project ? `<span class="chip">${esc(c.project)}</span>` : ""}
-        ${c.sessions.length ? `<span title="Sessions that worked on it">${plural(c.sessions.length, "session", "sessions")}</span>` : ""}
-        ${c.cost_usd ? `<span>${fmtUsd(c.cost_usd)}</span>` : ""}
-        ${c.source && !c.sessions.length ? `<span title="The session it came from">from “${esc(c.source.title.slice(0, 30))}”</span>` : ""}
-      </div>
-      ${c.suggest ? `<div class="bsug">→ <b>${esc(label(c.suggest.col))}</b>? <span class="meta">${esc(c.suggest.reason)}</span>
-        <button class="small" data-bmove="${esc(c.id)}" data-col="${esc(c.suggest.col)}">Move</button></div>` : ""}
-      ${c.col !== "done" ? `<div class="row" style="margin-top:6px;gap:6px">
-        ${c.live && c.sessions.length ? `<a class="link" href="#/session/${esc(c.sessions.find(s => s.live)?.session_id || c.sessions[0].session_id)}">open its session</a>`
-          : `<button class="small primary" data-bstart="${esc(c.id)}" title="Opens Claude on this task: the first message has the task and the context of its previous sessions">▶ Start</button>`}
-      </div>` : ""}
-    </div>`;
   $("#app").innerHTML = `<div class="page board-page">
     <div class="row"><h1>Board</h1>
       <div class="tabs" role="tablist" style="margin:0 0 0 12px;border:0"><button class="sel" data-btab="board">Board</button><button data-btab="sessions">By session</button></div>
       <span class="spacer"></span>
+      <div class="seg" role="group" aria-label="Group by"><button data-bgroup="columns" class="${people ? "" : "sel"}">Columns</button><button data-bgroup="people" class="${people ? "sel" : ""}" title="One lane per person: who is doing what">People</button></div>
       <select id="bProj" aria-label="Project"><option value="">All projects</option>${projs.map(p => `<option value="${esc(p)}" ${p === proj ? "selected" : ""}>${esc(p.split("/").pop())}</option>`).join("")}</select>
       <button class="primary" data-bnew="backlog">+ New card</button></div>
-    <div class="meta">Your work, fed by your sessions: accept the proposals, drag cards between columns, ▶ Start opens Claude on a card. Only you see this board.</div>
+    <div class="meta">${anyTeam
+      ? "Your cards and your team's: <b>team</b> cards are synced with the people of their project, the others only you see. Drag cards between columns (and lanes, to give a card to someone); ▶ Start opens Claude on a card."
+      : "Your work, fed by your sessions: accept the proposals, drag cards between columns, ▶ Start opens Claude on a card. In a shared project you can put cards on the team board."}</div>
     ${props.length ? `<details class="card proposals" ${S.propsOpen ? "open" : ""}><summary><b>${plural(props.length, "proposal", "proposals")}</b> from the open steps of your sessions</summary>
       ${Object.values(bySession).map(ps => `<div class="psess"><a class="link" href="#/session/${esc(ps[0].session_id)}">${esc(ps[0].session_title)}</a>
         ${ps[0].root ? `<span class="meta"> · ${esc(ps[0].root.split("/").pop())}</span>` : ""}
@@ -1716,20 +1761,55 @@ async function viewBoard() {
           <button class="small" data-baccept="${esc(p.key)}" data-sid="${esc(p.session_id)}" data-col="todo">+ To do</button>
           <button class="small ghost" data-bdismiss="${esc(p.key)}" data-sid="${esc(p.session_id)}" title="Not a task: hide it">✕</button></div>`).join("")}</div>`).join("")}
     </details>` : ""}
-    <div class="board">${v.columns.map(col => {
-      const cards = col.cards.filter(inProj);
-      const over = col.key === "doing" && v.wip_limit && cards.length > v.wip_limit;
-      return `<section class="bcol" data-col="${col.key}">
-        <div class="bhead"><b>${esc(col.label)}</b> <span class="meta ${over ? "warn" : ""}" ${col.key === "doing" ? `title="Work in progress limit: ${v.wip_limit}"` : ""}>${cards.length}${col.key === "doing" && v.wip_limit ? ` / ${v.wip_limit}` : ""}</span>
-          <span class="spacer"></span><button class="ghost small" data-bnew="${col.key}" title="New card in ${esc(col.label)}">+</button></div>
-        ${over ? `<div class="meta warn" style="margin-bottom:6px">More cards in progress than your limit: finish or park one.</div>` : ""}
-        <div class="bcards">${cards.map(card).join("") || `<div class="meta bempty">${col.key === "backlog" ? "Accept proposals or add cards" : "Drop cards here"}</div>`}</div>
-        ${col.key === "done" && v.hidden_done && !S.boardAllDone ? `<a class="link meta" data-bshowdone="1">${v.hidden_done} older</a>` : ""}
-      </section>`;
-    }).join("")}</div></div>`;
+    ${people ? boardLanes(v, inProj, proj) : boardColumns(v, inProj)}</div>`;
   $("#bProj").onchange = e => { S.boardProject = e.target.value; viewBoard(); };
   const det = $("details.proposals"); if (det) det.ontoggle = () => { S.propsOpen = det.open; };
   boardDnD();
+}
+
+function boardColumns(v, inProj) {
+  return `<div class="board">${v.columns.map(col => {
+    const cards = col.cards.filter(inProj);
+    const mineDoing = cards.filter(c => c.mine).length;
+    const over = col.key === "doing" && v.wip_limit && mineDoing > v.wip_limit;
+    return `<section class="bcol" data-col="${col.key}">
+      <div class="bhead"><b>${esc(col.label)}</b> <span class="meta">${cards.length}</span>
+        <span class="spacer"></span><button class="ghost small" data-bnew="${col.key}" title="New card in ${esc(col.label)}">+</button></div>
+      ${col.key === "doing" && v.wip_limit ? `<div class="meta ${over ? "warn" : ""}" style="margin:-4px 4px 6px" title="Your cards in progress / your own limit">yours: ${mineDoing} / ${v.wip_limit}</div>` : ""}
+      ${over ? `<div class="meta warn" style="margin-bottom:6px">More cards in progress than your limit: finish or park one.</div>` : ""}
+      <div class="bcards">${cards.map(boardCard).join("") || `<div class="meta bempty">${col.key === "backlog" ? "Accept proposals or add cards" : "Drop cards here"}</div>`}</div>
+      ${col.key === "done" && v.hidden_done && !S.boardAllDone ? `<a class="link meta" data-bshowdone="1">${v.hidden_done} older</a>` : ""}
+    </section>`;
+  }).join("")}</div>`;
+}
+
+// One lane per person: you, the people of the team cards, and the team cards nobody has taken.
+function boardLanes(v, inProj, proj) {
+  const all = v.columns.flatMap(col => col.cards.filter(inProj));
+  const lanes = [{key: "me", name: `${v.me.name} (you)`, test: c => c.mine},
+                 ...v.people.map(p => ({key: p.id, name: p.name, person: p, test: c => c.team && c.assignee?.id === p.id})),
+                 {key: "nobody", name: "Nobody yet", test: c => c.team && !c.assignee}];
+  const limitOf = root => v.team_limits?.[root] || 0;
+  const overFor = cards => {        // per project: in progress over the team's limit
+    const per = {};
+    cards.filter(c => c.col === "doing" && c.team).forEach(c => per[c.root] = (per[c.root] || 0) + 1);
+    return Object.entries(per).filter(([r, n]) => limitOf(r) && n > limitOf(r)).map(([r]) => r.split("/").pop());
+  };
+  const head = `<div class="lhead"></div>` + v.columns.map(col => `<div class="lhead"><b>${esc(col.label)}</b></div>`).join("");
+  const rows = lanes.map(l => {
+    const cards = all.filter(l.test);
+    if (!cards.length && l.key !== "me" && l.key !== "nobody") return "";
+    const doing = cards.filter(c => c.col === "doing").length;
+    const over = l.key !== "nobody" ? overFor(cards) : [];
+    const lim = proj ? limitOf(proj) : 0;
+    return `<div class="lname">${l.key === "nobody" ? "" : avatar(l.person || {name: v.me.name}, l.key === "me" ? "me" : "")}
+        <div><b>${esc(l.name)}</b><div class="meta ${over.length ? "warn" : ""}" title="Cards in progress${lim ? ` (team limit ${lim} per person)` : ""}">${l.key === "nobody" ? `${cards.length} to take` : `${doing} in progress${lim ? ` / ${lim}` : ""}`}</div>
+        ${over.length ? `<div class="meta warn">over the limit in ${esc(over.join(", "))}</div>` : ""}</div></div>` +
+      v.columns.map(col => `<section class="bcol lcell" data-col="${col.key}" data-lane="${esc(l.key)}">
+        <div class="bcards">${cards.filter(c => c.col === col.key).map(boardCard).join("")}</div></section>`).join("");
+  }).join("");
+  return `<div class="lanes">${head}${rows}</div>
+    <div class="meta" style="margin-top:6px">Drop a team card in someone's lane to give it to them, in “Nobody yet” to give it back.${v.hidden_done && !S.boardAllDone ? ` <a class="link" data-bshowdone="1">Show ${v.hidden_done} older done</a>` : ""}</div>`;
 }
 
 function boardDnD() {
@@ -1746,7 +1826,19 @@ function boardDnD() {
       e.preventDefault(); col.classList.remove("drop");
       const id = dragId || e.dataTransfer.getData("text/plain"); if (!id) return;
       const after = [...col.querySelectorAll(".bcard:not(.dragging)")].find(c => e.clientY < c.getBoundingClientRect().top + c.offsetHeight / 2);
-      try { await post(`/api/board/cards/${encodeURIComponent(id)}/move`, {col: col.dataset.col, before: after?.dataset.card || null}); }
+      const body = {col: col.dataset.col, before: after?.dataset.card || null};
+      const lane = col.dataset.lane;
+      const c = boardData.columns.flatMap(x => x.cards).find(x => x.id === id);
+      if (lane && c) {                               // dropped in a lane: maybe a new owner
+        const now = c.mine ? "me" : c.team && !c.assignee ? "nobody" : c.assignee?.id;
+        if (lane !== now) {
+          if (!c.team && lane !== "me") { toast("Personal cards are only yours: put it on the team board first (open the card)"); return viewBoard(); }
+          body.assign = true;
+          body.assignee = lane === "nobody" ? null : lane === "me" ? null : boardData.people.find(p => p.id === lane);
+          if (lane === "me") { try { await postAsk(`/api/board/cards/${encodeURIComponent(id)}/claim`, {}); } catch (err) { toast(err.message); return viewBoard(); } delete body.assign; delete body.assignee; }
+        }
+      }
+      try { await postAsk(`/api/board/cards/${encodeURIComponent(id)}/move`, body); }
       catch (err) { toast(err.message); }
       viewBoard();
     };
@@ -1757,35 +1849,56 @@ async function openCard(id) {
   const c = boardData?.columns.flatMap(x => x.cards).find(x => x.id === id);
   if (!c) return;
   const projOpts = `<option value="">No project</option>` + boardData.projects.map(p => `<option value="${esc(p)}" ${p === c.root ? "selected" : ""}>${esc(p.split("/").pop())}</option>`).join("");
-  const res = await ask({title: "Card", ok: "Save", html: `
+  const tp = c.root ? boardData.team_projects?.[c.root] : null;
+  const res = await ask({title: c.team ? "Team card" : "Card", ok: "Save", html: `
     <label class="f">Title</label><input id="cTitle" value="${esc(c.title)}" style="width:100%">
     <label class="f">Notes</label><textarea id="cNotes" rows="4" style="width:100%">${esc(c.notes || "")}</textarea>
-    <label class="f">Project</label><select id="cRoot">${projOpts}</select>
+    <label class="f">Project</label><select id="cRoot" ${c.team ? "disabled title='A team card stays in its project'" : ""}>${projOpts}</select>
     <label class="f">Column</label><select id="cCol">${boardData.columns.map(x => `<option value="${x.key}" ${x.key === c.col ? "selected" : ""}>${esc(x.label)}</option>`).join("")}</select>
+    ${c.team || tp?.shareable ? `<label class="check"><input type="checkbox" id="cTeam" ${c.team ? "checked" : ""}><span>On the team board <span class="meta">(the people of the project see it: title, notes, column, who has it. Never conversations or costs)</span></span></label>` : ""}
+    ${c.team ? `<p class="meta">${c.assignee ? `${avatar(c.assignee, c.mine ? "me" : "")} ${c.mine ? "<b>You</b> have it" : `<b>${esc(c.assignee.name)}</b> has it`}` : "Nobody has taken it yet."}
+      ${!c.assignee || !c.mine ? `<button type="button" class="small" id="cClaim">I'll take it</button>` : `<button type="button" class="small" id="cUnclaim">Give it back</button>`}
+      ${c.author ? `<br>Created by ${esc(c.author.name)}${c.updated_by ? ` · last change by ${esc(c.updated_by.name)} ${ago(c.updated_at)}` : ""}` : ""}</p>` : ""}
     ${c.source ? `<p class="meta">Came from the session <a class="link" href="#/session/${esc(c.source.session_id)}">${esc(c.source.title)}</a>.</p>` : ""}
-    ${c.sessions.length ? `<p class="meta">Sessions on it: ${c.sessions.map(s => `<a class="link" href="#/session/${esc(s.session_id)}">${s.live ? "● " : ""}${esc(s.title)}</a>`).join(" · ")}</p>` : ""}
+    ${c.sessions.length ? `<p class="meta">Your sessions on it: ${c.sessions.map(s => `<a class="link" href="#/session/${esc(s.session_id)}">${s.live ? "● " : ""}${esc(s.title)}</a>`).join(" · ")}</p>` : ""}
+    ${c.team_sessions?.length ? `<p class="meta">The team's sessions on it: ${c.team_sessions.map(s => esc((s.title || s.session_id.slice(0, 8)) + (s.author ? ` (${s.author})` : ""))).join(" · ")}</p>` : ""}
     ${c.missing_sessions ? `<p class="meta">${plural(c.missing_sessions, "session was", "sessions were")} started but ${c.missing_sessions === 1 ? "has" : "have"} no messages yet.</p>` : ""}
     <p><button type="button" class="danger small" id="cDel">Delete card</button></p>`,
-    onOpen: () => { $("#cDel").onclick = async () => {
-      if (!confirm("Delete this card? Its sessions are not touched.")) return;
-      await post(`/api/board/cards/${encodeURIComponent(id)}/delete`, {}); $("#askDlg").close(); viewBoard(); }; },
-    collect: () => ({title: $("#cTitle").value, notes: $("#cNotes").value, root: $("#cRoot").value, col: $("#cCol").value})});
+    onOpen: () => {
+      $("#cDel").onclick = async () => {
+        if (!confirm(c.team ? "Delete this card for the whole team? Its sessions are not touched." : "Delete this card? Its sessions are not touched.")) return;
+        await post(`/api/board/cards/${encodeURIComponent(id)}/delete`, {}); $("#askDlg").close(); viewBoard(); };
+      const claim = async take => { try { await postAsk(`/api/board/cards/${encodeURIComponent(id)}/claim`, {take}); $("#askDlg").close(); viewBoard(); } catch (e) { toast(e.message); } };
+      if ($("#cClaim")) $("#cClaim").onclick = () => claim(true);
+      if ($("#cUnclaim")) $("#cUnclaim").onclick = () => claim(false);
+    },
+    collect: () => ({title: $("#cTitle").value, notes: $("#cNotes").value, root: $("#cRoot").value, col: $("#cCol").value,
+                     team: $("#cTeam") ? $("#cTeam").checked : null})});
   if (!res) return;
+  if (c.team && res.team === false && !confirm("Take it off the team board? It is deleted for the others; you keep it as a personal card.")) return;
   try {
-    await post(`/api/board/cards/${encodeURIComponent(id)}`, {title: res.title, notes: res.notes, root: res.root || null, clear_root: !res.root});
-    if (res.col !== c.col) await post(`/api/board/cards/${encodeURIComponent(id)}/move`, {col: res.col});
+    const body = {title: res.title, notes: res.notes};
+    if (!c.team) Object.assign(body, {root: res.root || null, clear_root: !res.root});
+    if (res.team !== null && res.team !== c.team) body.team = res.team;
+    const it = await post(`/api/board/cards/${encodeURIComponent(id)}`, body);
+    if (res.col !== c.col) await postAsk(`/api/board/cards/${encodeURIComponent(it.id)}/move`, {col: res.col});
   } catch (e) { toast(e.message); }
   viewBoard();
 }
 
 async function newCard(col) {
   const projOpts = `<option value="">No project</option>` + (boardData?.projects || []).map(p => `<option value="${esc(p)}" ${p === S.boardProject ? "selected" : ""}>${esc(p.split("/").pop())}</option>`).join("");
+  const teamBox = () => {
+    const tp = boardData?.team_projects?.[$("#cRoot").value];
+    $("#cTeamRow").innerHTML = tp?.shareable ? `<label class="check"><input type="checkbox" id="cTeam" ${tp.default_team ? "checked" : ""}><span>On the team board <span class="meta">(the people of the project see it)</span></span></label>` : "";
+  };
   const res = await ask({title: "New card", ok: "Add", html: `
     <label class="f">Title</label><input id="cTitle" style="width:100%" placeholder="e.g. Migrate the database">
     <label class="f">Notes (optional)</label><textarea id="cNotes" rows="3" style="width:100%"></textarea>
-    <label class="f">Project</label><select id="cRoot">${projOpts}</select>`,
-    onOpen: () => $("#cTitle").focus(),
-    collect: () => ({title: $("#cTitle").value, notes: $("#cNotes").value, root: $("#cRoot").value})});
+    <label class="f">Project</label><select id="cRoot">${projOpts}</select>
+    <div id="cTeamRow"></div>`,
+    onOpen: () => { $("#cTitle").focus(); teamBox(); $("#cRoot").onchange = teamBox; },
+    collect: () => ({title: $("#cTitle").value, notes: $("#cNotes").value, root: $("#cRoot").value, team: $("#cTeam") ? $("#cTeam").checked : false})});
   if (!res) return;
   try { await post("/api/board/cards", {...res, root: res.root || null, col}); } catch (e) { return toast(e.message); }
   viewBoard();
@@ -1795,20 +1908,24 @@ async function startCard(id, el) {
   const done = busy(el, "…");
   try {
     const d = await api(`/api/board/cards/${encodeURIComponent(id)}/start`);
-    await openNew({...d, intro: `▶ Start the card <b>${esc(d.name)}</b>: the first message has the task and the context of its previous sessions. You can edit it. The card moves to <i>In progress</i>.`});
+    if (d.taken_by && !confirm(`${d.taken_by} has taken this card. Start a session on it anyway?`)) return;
+    if (d.wip && !confirm(d.wip + " (Start anyway?)")) return;
+    await openNew({...d, intro: `▶ Start the card <b>${esc(d.name)}</b>: the first message has the task and the context of its previous sessions. You can edit it. The card moves to <i>In progress</i>${d.taken_by ? "" : " and, if it is a team card nobody has, becomes yours"}.`});
   } catch (e) { toast(e.message); }
   finally { done(); }
 }
 
 document.addEventListener("click", async e => {
-  const el = e.target.closest("[data-btab],[data-bnew],[data-bstart],[data-bmove],[data-baccept],[data-bdismiss],[data-bshowdone],.bcard");
+  const el = e.target.closest("[data-btab],[data-bgroup],[data-bnew],[data-bstart],[data-bclaim],[data-bmove],[data-baccept],[data-bdismiss],[data-bshowdone],.bcard");
   if (!el || !el.closest(".board-page, .tasks-page")) return;
   if (el.dataset.btab) { S.boardTab = el.dataset.btab; return viewBoard(); }
+  if (el.dataset.bgroup) { S.boardGroup = el.dataset.bgroup; localStorage.setItem("quirebook.boardGroup", S.boardGroup); return viewBoard(); }
   if (el.dataset.bnew) return newCard(el.dataset.bnew);
   if (el.dataset.bstart) { e.stopPropagation(); return startCard(el.dataset.bstart, el); }
   if (el.dataset.bshowdone) { S.boardAllDone = true; return viewBoard(); }
   try {
-    if (el.dataset.bmove) { e.stopPropagation(); await post(`/api/board/cards/${encodeURIComponent(el.dataset.bmove)}/move`, {col: el.dataset.col}); return viewBoard(); }
+    if (el.dataset.bclaim) { e.stopPropagation(); if (await postAsk(`/api/board/cards/${encodeURIComponent(el.dataset.bclaim)}/claim`, {})) toast("It's yours: the team will see it"); return viewBoard(); }
+    if (el.dataset.bmove) { e.stopPropagation(); await postAsk(`/api/board/cards/${encodeURIComponent(el.dataset.bmove)}/move`, {col: el.dataset.col}); return viewBoard(); }
     if (el.dataset.baccept) { await post("/api/board/proposals/accept", {session_id: el.dataset.sid, key: el.dataset.baccept, col: el.dataset.col}); toast(`Added to ${label(el.dataset.col)}`); return viewBoard(); }
     if (el.dataset.bdismiss) { await post("/api/board/proposals/dismiss", {session_id: el.dataset.sid, key: el.dataset.bdismiss}); return viewBoard(); }
   } catch (err) { return toast(err.message); }
@@ -1859,6 +1976,8 @@ function teamSettingsBox(k, root) {
       <option value="branch" ${t.storage === "branch" ? "selected" : ""}>Git branch “quirebook”: Quirebook syncs it, the code stays clean</option>
       <option value="folder" ${t.storage === "folder" ? "selected" : ""}>Folder .quirebook/ in the code: you commit and push</option></select></label>
     <label class="check"><input type="checkbox" data-team="sync_mode" data-root="${esc(root)}" ${k.sync?.mode !== "manual" ? "checked" : ""}><span>Sync automatically <span class="meta">(yours, all projects: fetch and push the branch by itself)</span></span></label>
+    <label class="f">Team board: cards in progress per person <span class="meta">(0 = no limit; going over it is asked, never blocked)</span>
+      <input type="number" min="0" max="50" style="width:80px" data-team="wip_limit" data-root="${esc(root)}" value="${esc(t.wip_limit ?? 3)}"></label>
     <label class="check"><input type="checkbox" data-team="show_costs" data-root="${esc(root)}" ${t.show_costs ? "checked" : ""}><span>Show cost and tokens on the cards and per person</span></label>
     <label class="check"><input type="checkbox" data-team="allow_transcripts" data-root="${esc(root)}" ${t.allow_transcripts ? "checked" : ""}><span>Allow sharing whole conversations on request <span class="meta">(not available yet: no effect for now)</span></span></label>
     <div class="meta">Now in effect for you: <b>${esc(k.effective)}</b>.</div></details>`;
@@ -1892,7 +2011,8 @@ async function previewPublish(sid) {
 document.addEventListener("change", async e => {
   const el = e.target.closest("[data-team]"); if (!el) return;
   const key = el.dataset.team, body = {root: el.dataset.root};
-  body[key] = key === "sync_mode" ? (el.checked ? "auto" : "manual") : el.type === "checkbox" ? el.checked : el.value;
+  body[key] = key === "sync_mode" ? (el.checked ? "auto" : "manual") : el.type === "checkbox" ? el.checked
+    : el.type === "number" ? parseInt(el.value || "0", 10) : el.value;
   try { await post("/api/project/team", body); toast("Team rules saved"); } catch (err) { toast(err.message); }
   S.teamOpen = true; refreshCurrent();
 });

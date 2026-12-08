@@ -110,7 +110,7 @@ def test_team_settings_personal_limit_and_publish(env, idx):
     (env.proj_a / ".quirebook" / "project.json").write_text(json.dumps({"id": "p1", "name": "app"}))
     assert knowledge.team_settings(root) == {"share_policy": "review", "show_costs": False,
                                              "allow_transcripts": False,
-                                             "storage": "folder"}      # not a git repository
+                                             "storage": "folder", "wip_limit": 3}   # not a git repository
     # legacy flag
     (env.proj_a / ".quirebook" / "project.json").write_text(json.dumps({"id": "p1", "share": True}))
     assert knowledge.team_settings(root)["share_policy"] == "auto"

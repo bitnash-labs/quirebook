@@ -1,6 +1,7 @@
 """Commands for the session tree, sharing, machines, remote access, team and reorganising."""
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -111,7 +112,8 @@ def cmd_share(args):
         if args.action == "set":
             onoff = lambda v: None if v is None else v == "on"
             knowledge.set_team_settings(root, share_policy=args.policy, show_costs=onoff(args.costs),
-                                        allow_transcripts=onoff(args.transcripts), storage=args.storage)
+                                        allow_transcripts=onoff(args.transcripts), storage=args.storage,
+                                        wip_limit=args.wip)
             if args.sync:
                 knowledge.set_sync_mode(args.sync)
             if args.stop_sending:
@@ -134,7 +136,10 @@ def cmd_share(args):
             where = ("pushed to " + res["remote"] if res["pushed"] else
                      "saved locally: sending not confirmed" if res.get("needs_approval") else
                      "up to date" if res.get("remote") else "saved locally (no remote)")
-            print(f"Cards written: {len(res['written'])}, removed: {len(res['removed'])} · branch 'quirebook' {where}")
+            bd = res.get("board") or {}
+            print(f"Cards written: {len(res['written'])}, removed: {len(res['removed'])}"
+                  + (f" · team board: {bd.get('received', 0)} received, {bd.get('sent', 0)} sent" if bd else "")
+                  + f" · branch 'quirebook' {where}")
         else:
             res = knowledge.sync_project(root, groups.get(root, []), state, state.all_links())
             print(f"Cards written: {len(res['written'])}, removed: {len(res['removed'])}")
@@ -153,7 +158,8 @@ def cmd_share(args):
     print(f"Sharing:  {knowledge.effective_policy(root)}   (project rule: {t['share_policy']}"
           f"{', your limit: ' + mine if mine else ''}; this machine: {me['name']}, {me['id'][:8]})")
     print(f"Costs on cards: {'visible' if t['show_costs'] else 'hidden'} · "
-          f"whole conversations: {'allowed' if t['allow_transcripts'] else 'never'}")
+          f"whole conversations: {'allowed' if t['allow_transcripts'] else 'never'} · "
+          f"team board WIP limit: {t['wip_limit'] or 'none'} per person")
     sy = knowledge.sync_status(root)
     if sy["storage"] == "branch":
         print(f"Cards on the git branch 'quirebook' (remote: {sy.get('remote') or 'none'}; "
@@ -224,28 +230,89 @@ def cmd_publish(args):
 
 # --- board -------------------------------------------------------------------------------
 
+def _board_synced(root, groups, state):
+    """A team card changed: onto the branch now; to the team if sync is automatic."""
+    from . import knowledge
+    if not root or not knowledge.is_shared(root):
+        return
+    knowledge.sync_project(root, groups.get(root, []), state, state.all_links())
+    if knowledge.team_settings(root)["storage"] == "branch" and knowledge.sync_mode() == "auto" \
+            and knowledge.push_approved(root):
+        res = knowledge.sync_network(root, groups.get(root, []), state, state.all_links())
+        if not res["ok"]:
+            print(f"Saved on the local branch; not sent yet: {res['error']}")
+    elif knowledge.team_settings(root)["storage"] == "branch":
+        print("Saved on the local branch: `qb share sync` sends it to the team.")
+
+
+def _wip_ok(state, item_id, col=None, person=None, force=False):
+    from . import teamboard
+    msg = teamboard.wip_warning(state, item_id, col, person)
+    if msg and not force:
+        sys.exit(msg + " Use --force to go over the limit.")
+
+
 def cmd_board(args):
-    from . import actions, board
+    from . import actions, board, teamboard
     from .tasks import State
     c = _cli()
     idx, state = c.load(args), State()
     board.init(state)
     groups = _groups(idx, state)
     root_of = {s.session_id: r for r, ss in groups.items() for s in ss}
+    for r in groups:                                  # the team's cards in first (no network)
+        if r.startswith("/") and Path(r).is_dir() and teamboard.shareable(r):
+            from . import knowledge
+            knowledge.sync_project(r, groups[r], state, state.all_links())
     try:
         if args.action == "add":
             root = _root_of(args.project, groups) if args.project else None
-            it = board.add(state, " ".join(args.args), col=args.col or "backlog", root=root)
-            print(f"{it['id'][:6]}  added to {board.COLUMN_LABELS[it['col']]}")
+            team = args.team if args.team is not None else teamboard.default_team(root)
+            if team and not teamboard.shareable(root):
+                sys.exit("Team cards need a project with sharing on (-p PROJECT; qb share on)")
+            it = board.add(state, " ".join(args.args), col=args.col or "backlog", root=root,
+                           team=team, author=teamboard.me(root))
+            print(f"{it['id'][:6]}  added to {board.COLUMN_LABELS[it['col']]}"
+                  + (" (team board)" if it["team"] else ""))
+            if it["team"]:
+                _board_synced(root, groups, state)
             return
         if args.action in ("mv", "move"):
             ref, col = args.args[0], args.args[1]
-            it = board.move(state, ref, col)
+            it = board.get(state, ref)
+            _wip_ok(state, it["id"], col, force=args.force)
+            it = board.move(state, it["id"], col, by=teamboard.me(it["root"]))
             print(f"{it['id'][:6]}  → {board.COLUMN_LABELS[it['col']]}")
+            if it["team"]:
+                _board_synced(it["root"], groups, state)
             return
         if args.action == "rm":
-            board.remove(state, args.args[0])
-            print("removed")
+            it = board.get(state, args.args[0])
+            board.remove(state, it["id"], by=teamboard.me(it["root"]))
+            print("removed" + (" (for the whole team)" if it["team"] else ""))
+            if it["team"]:
+                _board_synced(it["root"], groups, state)
+            return
+        if args.action in ("claim", "unclaim"):
+            it = board.get(state, args.args[0])
+            who = teamboard.me(it["root"])
+            if args.action == "claim":
+                if it["team"] and it["assignee_id"] and it["assignee_id"] != who["id"] and not args.force:
+                    sys.exit(f"{it['assignee_name']} has already taken this card: use --force to take it anyway")
+                _wip_ok(state, it["id"], None, who, args.force)
+            try:
+                it = teamboard.assign(state, it["id"], who if args.action == "claim" else None, args.force)
+            except teamboard.Taken as e:
+                sys.exit(f"{e}: use --force to take it anyway")
+            print(f"{it['id'][:6]}  " + (f"taken by {who['name']}" if args.action == "claim" else "nobody has it now"))
+            _board_synced(it["root"], groups, state)
+            return
+        if args.action == "share":
+            it = board.get(state, args.args[0])
+            it = teamboard.set_team(state, it["id"], not args.undo)
+            print(f"{it['id'][:6]}  " + ("on the team board" if it["team"] else
+                                         "off the team board (deleted for the others, kept here as yours)"))
+            _board_synced(it["root"], groups, state)
             return
         if args.action == "accept":
             sref, n = args.args[0], int(args.args[1])
@@ -267,13 +334,39 @@ def cmd_board(args):
             if args.dry_run:
                 print(ns.shell_command())
                 return
-            board.link(state, it["id"], ns.session_id)
+            who = teamboard.me(it["root"])
+            if it["team"] and it["assignee_id"] and it["assignee_id"] != who["id"] and not args.force:
+                sys.exit(f"{it['assignee_name']} has taken this card: use --force to start anyway")
+            _wip_ok(state, it["id"], "doing", who if it["team"] else None, args.force)
+            board.link(state, it["id"], ns.session_id, by=who)
+            if it["team"]:
+                _board_synced(it["root"], groups, state)
             actions.start_session(ns, "interactive")
             return
     except (LookupError, ValueError, IndexError) as e:
         sys.exit(str(e) if not isinstance(e, IndexError) else "Missing arguments: see qb board -h")
     live = {s.session_id for s in idx.all() if actions.is_probably_live(s)}
     v = board.view(idx.all(), state, live, root_of)
+    v["projects"] = sorted({r for r in root_of.values() if r})
+    v = teamboard.decorate(v, state)
+    if args.project:
+        proj = _root_of(args.project, groups)
+        for col in v["columns"]:
+            col["cards"] = [x for x in col["cards"] if x["root"] == proj]
+    if args.people:
+        lanes = [("me", v["me"]["name"] + " (you)")] + [(p["id"], p["name"]) for p in v["people"]] + [(None, "Nobody yet")]
+        for pid, name in lanes:
+            cards = [(col, x) for col in v["columns"] for x in col["cards"]
+                     if (pid == "me" and x["mine"]) or (pid and pid != "me" and x["assignee"] and x["assignee"]["id"] == pid)
+                     or (pid is None and x["team"] and not x["assignee"])]
+            if not cards:
+                continue
+            doing = sum(1 for col, _ in cards if col["key"] == "doing")
+            print(f"── {name}: " + (f"{len(cards)} to take" if pid is None else f"{doing} in progress"))
+            for col, x in cards:
+                print(f"   {x['id'][:6]}  {col['label']:<11} {c.clip(x['title'], 55)}"
+                      + (f"   [{x['project']}]" if x["project"] else ""))
+        return
     if args.action == "proposals":
         by_session = {}
         for p in v["proposals"]:
@@ -294,6 +387,8 @@ def cmd_board(args):
                 extra.append(it["project"])
             if it["live"]:
                 extra.append("● live")
+            if it["team"]:
+                extra.append("team · " + (it["assignee"]["name"] if it["assignee"] else "nobody yet"))
             if it["suggest"]:
                 extra.append(f"→ {board.COLUMN_LABELS[it['suggest']['col']]}? ({it['suggest']['reason']})")
             print(f"   {it['id'][:6]}  {c.clip(it['title'], 60)}" + (f"   [{' · '.join(extra)}]" if extra else ""))
@@ -466,6 +561,8 @@ def register(sub) -> None:
     sp.add_argument("--transcripts", choices=["on", "off"], help="allow sharing whole conversations (set)")
     sp.add_argument("--mine", choices=["follow", "off", "review", "auto"],
                     help="your own limit for this project (stricter than the rule, never looser)")
+    sp.add_argument("--wip", type=int, metavar="N",
+                    help="team board: cards in progress per person in the project (0 = no limit)")
     sp.add_argument("--storage", choices=["branch", "folder"],
                     help="where cards live: git branch 'quirebook' (synced by Quirebook) or .quirebook/ in the code")
     sp.add_argument("--sync", choices=["auto", "manual"], help="your setting: fetch/push the branch by itself or only on `qb share sync`")
@@ -484,9 +581,17 @@ def register(sub) -> None:
 
     sp = sub.add_parser("board", help="the board: cards in columns, fed by your sessions")
     sp.add_argument("action", nargs="?", default="ls",
-                    choices=["ls", "proposals", "accept", "add", "mv", "move", "rm", "start"])
-    sp.add_argument("args", nargs="*", help="add TITLE… | mv CARD COLUMN | rm CARD | accept SESSION N | start CARD")
-    sp.add_argument("-p", "--project", help="project of a new card")
+                    choices=["ls", "proposals", "accept", "add", "mv", "move", "rm", "start",
+                             "claim", "unclaim", "share"])
+    sp.add_argument("args", nargs="*", help="add TITLE… | mv CARD COLUMN | rm CARD | accept SESSION N | start CARD "
+                                            "| claim CARD | unclaim CARD | share CARD [--undo]")
+    sp.add_argument("-p", "--project", help="project of a new card (ls: only this project)")
+    sp.add_argument("--team", action=argparse.BooleanOptionalAction, default=None,
+                    help="add: on the team board of its project (default: the project's rule)")
+    sp.add_argument("--people", action="store_true", help="ls: one lane per person")
+    sp.add_argument("--undo", action="store_true", help="share: take the card off the team board")
+    sp.add_argument("--force", action="store_true",
+                    help="go over the WIP limit / take or start a card someone else has")
     sp.add_argument("-c", "--col", choices=["backlog", "todo", "doing", "blocked", "done"])
     sp.add_argument("--dry-run", action="store_true", help="start: only print the command")
     sp.set_defaults(func=cmd_board)

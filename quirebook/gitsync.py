@@ -1,6 +1,6 @@
 """Session cards on a separate git branch ("quirebook"), never on the code branch.
 
-The branch only holds sessions/<id>.json and machines/<id>.json. It is written with git
+The branch only holds sessions/<id>.json, machines/<id>.json and board/<id>.json. It is written with git
 plumbing and a temporary index: no checkout, the working tree, the index and the current
 branch are never touched, and the code history and pull requests stay clean.
 
@@ -105,7 +105,7 @@ def read_files(root, ref: str | None = None) -> dict[str, bytes]:
     if not ref:
         return {}
     names = [n for n in _out(root, "ls-tree", "-r", "--name-only", ref, timeout=10).splitlines()
-             if n.endswith(".json") and n.count("/") == 1 and n.split("/")[0] in ("sessions", "machines")]
+             if n.endswith(".json") and n.count("/") == 1 and n.split("/")[0] in ("sessions", "machines", "board")]
     if not names:
         return {}
     names = names[:MAX_FILES]

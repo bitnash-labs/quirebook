@@ -5,6 +5,7 @@
                                summary, outcome, open steps, topics, files touched (relative
                                to the project), cost and tokens if the team allows it
   machines/<machine-id>.json   where the project lives on each machine that uses it
+  board/<card-id>.json         a card of the team board (teamboard.py)
 
 Cards and machine files live on the separate git branch "quirebook" (gitsync.py): never on
 the code branch, synced (fetch + push) by Quirebook itself. Projects that are not git
@@ -18,9 +19,11 @@ can be continued there with a handoff.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 import subprocess
+import threading
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -77,6 +80,26 @@ def git_author(root: str) -> str | None:
     return out.stdout.strip() or None
 
 
+@lru_cache(maxsize=64)
+def person(root: str | None = None) -> dict:
+    """{id, name}: who you are for the team, the same on all your machines.
+
+    The name is git's user.name; the id is derived from git's user.email (a hash: the
+    address itself is never written), else from this machine's id.
+    """
+    def cfg(key):
+        try:
+            r = subprocess.run(["git", "-C", root or str(Path.home()), "config", key],
+                               capture_output=True, text=True, timeout=5)
+            return r.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    email, name = cfg("user.email").lower(), cfg("user.name")
+    pid = ("p-" + hashlib.sha256(email.encode()).hexdigest()[:16]) if email \
+        else "m-" + machine()["id"].replace("-", "")[:16]
+    return {"id": pid, "name": name or machine()["name"]}
+
+
 # --- project settings ---------------------------------------------------------------------
 
 def _project_json(root: str | Path) -> Path:
@@ -99,9 +122,12 @@ def project_meta(root: str | Path) -> dict | None:
 #   allow_transcripts  whole conversations may be shared on explicit request (not available yet)
 #   storage            branch: cards on the git branch "quirebook", synced automatically ·
 #                      folder: .quirebook/ in the working tree, committed by hand
+#   wip_limit          team board: cards "in progress" per person (0 = no limit). A warning
+#                      asks before going over it, nothing is blocked
 POLICIES = ("off", "review", "auto")
 TEAM_DEFAULTS = {"share_policy": "review", "show_costs": False, "allow_transcripts": False,
-                 "storage": "branch"}
+                 "storage": "branch", "wip_limit": 3}
+MAX_WIP = 50
 STORAGES = ("branch", "folder")       # git branch "quirebook" (synced by Quirebook) | .quirebook/ in the code
 
 
@@ -126,7 +152,8 @@ def team_settings(root: str | Path) -> dict:
         out["share_policy"] = "auto" if meta.get("share") else ("review" if "share" not in meta else "off")
     for k, v in team.items():
         if k == "share_policy" and v in POLICIES or k == "storage" and v in STORAGES \
-                or k in ("show_costs", "allow_transcripts") and isinstance(v, bool):
+                or k in ("show_costs", "allow_transcripts") and isinstance(v, bool) \
+                or k == "wip_limit" and type(v) is int and 0 <= v <= MAX_WIP:
             out[k] = v
     if out["storage"] == "branch" and not _is_repo(str(root)):
         out["storage"] = "folder"             # not a git repository: only the folder is possible
@@ -155,6 +182,9 @@ def set_team_settings(root: str | Path, **changes) -> dict:
                 raise ValueError("The project is not a git repository: cards can only be kept in .quirebook/")
         elif k in ("show_costs", "allow_transcripts"):
             v = bool(v)
+        elif k == "wip_limit":
+            if type(v) is not int or not 0 <= v <= MAX_WIP:
+                raise ValueError(f"wip_limit must be a number from 0 (no limit) to {MAX_WIP}")
         else:
             raise ValueError(f"Unknown team setting '{k}'")
         team[k] = v
@@ -370,7 +400,7 @@ class _Folder:
 
     def read(self) -> dict[str, bytes]:
         out = {}
-        for sub in ("sessions", "machines"):
+        for sub in ("sessions", "machines", "board"):
             d = self.base / sub
             for p in d.glob("*.json") if d.is_dir() else []:
                 try:
@@ -457,13 +487,38 @@ def _plan(root: str, sessions: list[SessionSummary], state, links, existing: dic
     return changes, written, removed
 
 
-def sync_project(root: str, sessions: list[SessionSummary], state, links: list[dict] | None = None) -> dict:
-    """Writes/updates/removes this machine's cards of the project (no network)."""
+_locks: dict[str, threading.RLock] = defaultdict(threading.RLock)
+
+
+def _lock(root) -> threading.RLock:
+    """One writer at a time per project (a page request and the background sync)."""
+    return _locks[str(Path(root))]
+
+
+def sync_project(root: str, sessions: list[SessionSummary], state, links: list[dict] | None = None,
+                 wait: bool = True) -> dict | None:
+    """Writes/updates/removes this machine's cards of the project (no network).
+    wait=False: None at once if a sync of the project is running (it will do this too)."""
+    lock = _lock(root)
+    if not lock.acquire(blocking=wait):
+        return None
+    try:
+        return _sync_project(root, sessions, state, links)
+    finally:
+        lock.release()
+
+
+def _sync_project(root: str, sessions: list[SessionSummary], state, links: list[dict] | None = None) -> dict:
+    from . import teamboard
     store = _store(root)
-    changes, written, removed = _plan(root, sessions, state, links, store.read())
+    existing = store.read()
+    changes, written, removed = _plan(root, sessions, state, links, existing)
+    board = teamboard.sync(state, root, existing)        # team board: theirs in, ours out
+    changes.update(board["files"])
     if changes or isinstance(store, _Branch):
         store.apply(changes)              # branch: also moves the local tip onto the fetched one
-    return {"written": written, "removed": removed, "storage": team_settings(root)["storage"]}
+    return {"written": written, "removed": removed, "storage": team_settings(root)["storage"],
+            "board": {"received": board["received"], "sent": board["sent"]}}
 
 
 # Network sync of the branch: fetch, put this machine's cards on top, push. In memory per
@@ -472,6 +527,11 @@ _net: dict[str, dict] = {}
 
 
 def sync_network(root: str, sessions: list[SessionSummary], state, links: list[dict] | None = None) -> dict:
+    with _lock(root):
+        return _sync_network(root, sessions, state, links)
+
+
+def _sync_network(root: str, sessions: list[SessionSummary], state, links: list[dict] | None = None) -> dict:
     from . import gitsync
     info = _net.setdefault(str(root), {})
     if team_settings(root)["storage"] != "branch":
@@ -482,6 +542,7 @@ def sync_network(root: str, sessions: list[SessionSummary], state, links: list[d
         res = sync_project(root, sessions, state, links)        # again, on top of what was fetched
         res["written"] = sorted(set(first["written"]) | set(res["written"]))
         res["removed"] = sorted(set(first["removed"]) | set(res["removed"]))
+        res["board"] = {k: first["board"][k] + res["board"][k] for k in ("received", "sent")}
         url = gitsync.remote_url(root)
         if url and gitsync.local_tip(root) and not push_approved(root, url) \
                 and gitsync.status(root)["ahead"]:
@@ -545,10 +606,10 @@ def auto_sync(groups: dict[str, list[SessionSummary]], state, links: list[dict])
                     continue
                 _local_at[root] = time.time()
             try:
-                res = sync_project(root, ss, state, links)
+                res = sync_project(root, ss, state, links, wait=False)
             except OSError:
                 continue
-            if res["written"] or res["removed"]:
+            if res and (res["written"] or res["removed"]):
                 out[root] = res
     return out
 
