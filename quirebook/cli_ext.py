@@ -124,6 +124,8 @@ def cmd_share(args):
             args.action = "status"
     except ValueError as e:
         sys.exit(str(e))
+    if args.action == "purge":
+        return _share_purge(root, groups, state, args.yes)
     if args.action in ("on", "sync"):
         if not knowledge.is_shared(root):
             sys.exit(f"Sharing is off for {root}: qb share on {root}")
@@ -229,6 +231,37 @@ def cmd_publish(args):
 
 
 # --- board -------------------------------------------------------------------------------
+
+def _share_purge(root, groups, state, yes: bool) -> None:
+    from . import knowledge
+    try:
+        p = knowledge.purge_plan(root)
+    except ValueError as e:
+        sys.exit(str(e))
+    if not p["commits"]:
+        print("Nothing to remove: no cards were ever written on the branch 'quirebook' of this project.")
+        return
+    where = (f"{p['remote']} ({p['remote_url']}{', PUBLIC repository' if p['visibility'] == 'public' else ''})"
+             if p["remote"] else "this machine only (no remote)")
+    print(f"Project: {root}\nBranch 'quirebook': {p['files']} files, {p['commits']} commits of history, on {where}.\n")
+    print("After a normal sync, the branch is replaced by a single commit with the current files: earlier")
+    print("versions of the cards (changed, unpublished or deleted ones) are no longer in its history.")
+    print("Machine files written by older versions also lose the project's path. Your code is not touched.\n")
+    print("Still to know:")
+    print("  - teammates who already fetched the branch keep the old history in their clone until their")
+    print("    next sync (Quirebook then moves them onto the new one, and git drops the old versions later);")
+    print("  - GitHub and other hosts may keep unreachable commits for a while: for a leaked secret,")
+    print("    change the secret, and ask the host's support to purge the cached commits.")
+    if not _cli().confirm("\nRemove the history of the branch 'quirebook'?", yes):
+        sys.exit("Nothing changed.")
+    try:
+        res = knowledge.purge_history(root, groups.get(root, []), state, state.all_links())
+    except Exception as e:                       # GitError, ValueError: nothing was changed
+        sys.exit(f"Not done: {e}")
+    print(f"Done: {res['commits_removed']} old commits removed from the branch"
+          + (f", {res['paths_removed']} machine files without the path" if res.get("paths_removed") else "")
+          + (f"; {res['remote']} updated." if res.get("pushed") else "; only here (nothing on a remote yet)."))
+
 
 def _board_synced(root, groups, state):
     """A team card changed: onto the branch now; to the team if sync is automatic."""
@@ -591,7 +624,7 @@ def register(sub) -> None:
     sp.set_defaults(func=cmd_tree)
 
     sp = sub.add_parser("share", help="team sharing of session cards (no transcripts) in the project's .quirebook/")
-    sp.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "sync", "set"])
+    sp.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "sync", "set", "purge"])
     sp.add_argument("project", nargs="?", help="project folder or name (default: current folder)")
     sp.add_argument("--policy", choices=["off", "review", "auto"],
                     help="project rule: review = only what you publish (default), auto = every session")
@@ -605,7 +638,7 @@ def register(sub) -> None:
                     help="where cards live: git branch 'quirebook' (synced by Quirebook) or .quirebook/ in the code")
     sp.add_argument("--sync", choices=["auto", "manual"], help="your setting: fetch/push the branch by itself or only on `qb share sync`")
     sp.add_argument("--local", action="store_true", help="sync: no network, only this machine's cards")
-    sp.add_argument("--yes", action="store_true", help="sync: confirm sending the cards to the project's remote")
+    sp.add_argument("--yes", action="store_true", help="sync: confirm sending the cards to the project's remote; purge: do not ask")
     sp.add_argument("--stop-sending", action="store_true",
                     help="set: withdraw your OK to push this project's cards (asked again next time)")
     sp.add_argument("-n", "--limit", type=int, default=30)

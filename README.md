@@ -42,6 +42,7 @@ Also worth knowing:
   publishing it; `qb private <id>` keeps a session out for good.
 - **Git keeps history.** A card that was shared and then removed or changed is still in the
   history of the `quirebook` branch, and in the clones of whoever already fetched it.
+  `qb share purge` removes that history (see [below](#removing-the-history)).
 - **Other connections**: to tell you whether a GitHub repository is public, Quirebook asks
   `gh` or `api.github.com` about that repository (owner and name only); remote access and
   *Other machines* only talk to the machines you configured. A device signed in to this
@@ -90,6 +91,7 @@ Also worth knowing:
 | `qb rm --empty` / `--older-than 60 [-p project]` | bulk cleanup (skips those with warnings) |
 | `qb trash ls` / `restore <id>` / `purge [<id>] [--older-than N]` | trash management |
 | `qb share [status\|on\|off\|sync\|set] [project]` | team sharing of session cards (no transcripts) in the project's `.quirebook/`; `set --policy --costs --transcripts --mine` |
+| `qb share purge [project] [--yes]` | remove the history of the branch `quirebook` (old versions of cards), here and on the remote |
 | `qb publish <id> [--preview] [--undo]` | review rule: share (or stop sharing) a session's card after seeing it |
 | `qb board [ls\|proposals\|accept\|add\|mv\|rm\|start\|claim\|unclaim\|share]` | the board: cards fed by your sessions, and the team's (`--people`: one lane per person) |
 | `qb private <id>… [--undo]` | never share these sessions |
@@ -399,6 +401,23 @@ remote address changes) asks: it shows the remote and, for GitHub, whether the r
 **public**, where anyone could read the cards. Until you confirm, cards stay on the local
 branch. In the CLI `qb share sync` asks (or `--yes`); *stop sending* on the project page, or
 `qb share set --stop-sending`, withdraws the OK. The confirmation is kept on this machine only.
+
+### Removing the history
+
+The branch keeps every version of every card. If something was shared that should not have
+been, fix or unpublish the card, then:
+
+```bash
+qb share purge            # in the project folder; --yes to skip the question
+```
+
+It syncs first (so everybody's newest cards are kept), then replaces the branch with a single
+commit holding the current files, here and on the remote; machine files of older versions lose
+the project's path on the way. The remote is replaced only if nobody sent cards in the
+meantime (otherwise nothing changes: run it again). Your code and its history are not touched.
+Teammates' clones keep the old versions until their next sync, which moves them onto the new
+branch without bringing the old history back; GitHub and other hosts may keep unreachable
+commits for a while. For a leaked secret, the real fix is to change the secret.
 
 Projects that are not git repositories (or with the rule `storage: folder`) keep the cards in
 `.quirebook/sessions/` and `.quirebook/machines/` in the code: commit and push them yourself.

@@ -573,6 +573,47 @@ def _sync_network(root: str, sessions: list[SessionSummary], state, links: list[
         return {"ok": False, "error": str(e)}
 
 
+def purge_plan(root: str) -> dict:
+    """What `qb share purge` would do: for the confirmation."""
+    from . import gitsync
+    if team_settings(root)["storage"] != "branch":
+        raise ValueError("Cards are kept in .quirebook/ in the code (storage: folder): their history is the "
+                         "code's own history, which Quirebook does not rewrite")
+    if not gitsync.is_repo(root):
+        raise ValueError(f"{root} is not a git repository")
+    url = gitsync.remote_url(root)
+    return {"commits": gitsync.history_size(root), "files": len(gitsync.read_files(root)),
+            "remote": gitsync.remote_name(root), "remote_url": url,
+            "visibility": remote_visibility(url) if url else None}
+
+
+def purge_history(root: str, sessions: list[SessionSummary], state, links: list[dict] | None = None) -> dict:
+    """Rewrites the branch "quirebook" as one commit with its current files: earlier versions
+    (cards later changed, unpublished or deleted) are no longer reachable from it. First a
+    normal sync, so that the newest cards of everybody are kept; machine files written by
+    older versions also lose the project's path (root) on the way."""
+    from . import gitsync
+    purge_plan(root)
+    with _lock(root):
+        res = _sync_network(root, sessions, state, links)
+        if not res.get("ok"):
+            raise ValueError(f"Sync failed, nothing was removed: {res.get('error')}")
+        if res.get("needs_approval"):
+            raise ValueError("Sending to this remote is not confirmed yet: run `qb share sync` first")
+        fixes = {}
+        for path, raw in gitsync.read_files(root).items():
+            m = _load(raw) if path.startswith("machines/") else None
+            if isinstance(m, dict) and "root" in m:
+                m["folder"] = m.get("folder") or Path(str(m["root"])).name
+                del m["root"]
+                fixes[path] = _dump(m)
+        out = gitsync.purge(root, fixes)
+        out["paths_removed"] = len(fixes)
+        _net.setdefault(str(root), {}).update(at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                               error=None)
+        return out
+
+
 def sync_status(root: str) -> dict:
     from . import gitsync
     st = team_settings(root)["storage"]

@@ -223,3 +223,51 @@ def status(root) -> dict:
     elif local and not rem:
         ahead = int(_out(root, "rev-list", "--count", local))
     return {"remote": remote, "local": local, "remote_tip": rem, "ahead": ahead, "behind": behind}
+
+
+def history_size(root) -> int:
+    """Commits in the branch's history (its newest known state)."""
+    tip = base_tip(root)
+    return int(_out(root, "rev-list", "--count", tip)) if tip else 0
+
+
+def purge(root, fixes: dict[str, bytes | None] | None = None,
+          message: str = "Quirebook: cards without their history (qb share purge)") -> dict:
+    """Replaces the branch with a single commit holding its current files (plus `fixes`): the
+    old versions are no longer reachable from it, here or on the remote.
+
+    The remote is replaced only if it is still where the last fetch saw it (--force-with-lease):
+    if someone pushed meanwhile nothing changes and GitError says to run it again. The local
+    branch moves only after the remote did, so a failure leaves everything as it was."""
+    remote = remote_name(root)
+    base = base_tip(root)
+    if not base:
+        return {"purged": False, "commits_removed": 0}
+    before = history_size(root)
+    with tempfile.TemporaryDirectory(prefix="quirebook-idx-") as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        _git(root, "read-tree", base, env=env)
+        for path, data in (fixes or {}).items():
+            if data is None:
+                _git(root, "update-index", "--force-remove", path, env=env, check=False)
+            else:
+                blob = _out(root, "hash-object", "-w", "--stdin", input=data)
+                _git(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+        tree = _out(root, "write-tree", env=env)
+    commit = _out(root, "commit-tree", tree, "-m", message, env=_identity(root))
+    rtip = remote_tip(root, remote) if remote else None
+    pushed = False
+    if remote and rtip:
+        r = _git(root, "push", "--quiet", f"--force-with-lease={REF}:{rtip}", remote, f"{commit}:{REF}",
+                 env=_NO_PROMPT, timeout=60, check=False)
+        if r.returncode != 0:
+            err = (r.stderr or b"").decode(errors="replace")
+            if "stale info" in err or "rejected" in err or "fetch first" in err:
+                raise GitError("someone sent cards in the meantime: nothing was changed, run it again")
+            raise GitError(_short(err) or "git push failed")
+        _git(root, "update-ref", f"refs/remotes/{remote}/{BRANCH}", commit)
+        pushed = True
+    local = local_tip(root)
+    _git(root, "update-ref", REF, commit, *([local] if local else ["0" * 40]))
+    return {"purged": True, "commit": commit, "commits_removed": max(before - 1, 0), "pushed": pushed,
+            "remote": remote if pushed else None}
