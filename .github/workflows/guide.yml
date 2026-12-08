@@ -1,0 +1,38 @@
+# Builds the guide (docs/guide) and publishes it on GitHub Pages.
+name: guide
+
+on:
+  push:
+    branches: [master]
+    paths: ["docs/guide/**", ".github/workflows/guide.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run -q --no-project --with markdown python docs/guide/tools/build.py
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/guide/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

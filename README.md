@@ -28,7 +28,7 @@ uv run qb serve              # web UI at http://127.0.0.1:8765
 
 To have `qb` available everywhere: `uv tool install --editable .`
 
-**[The guide](docs/guide/src/00-introduction.md)** walks through every feature with screenshots and
+**[The guide](https://bitnash-labs.github.io/quirebook/)** ([source](docs/guide/src/00-introduction.md)) walks through every feature with screenshots and
 use cases, and comes with a sandbox to try it all on made-up data ([how](docs/guide/README.md)).
 
 ## Privacy: where your data goes
