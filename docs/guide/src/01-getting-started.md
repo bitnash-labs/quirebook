@@ -2,9 +2,14 @@
 
 ## Install and run
 
-From the Quirebook repository:
+You need **Claude Code** (installed and signed in), **git** and **[uv](https://docs.astral.sh/uv/)**,
+which also installs the right Python by itself. Quirebook is developed and tested on Linux, WSL included;
+macOS should work but is less tested.
 
 ```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh     # installs uv (or: brew install uv · pipx install uv)
+git clone https://github.com/bitnash-labs/quirebook.git
+cd quirebook
 uv sync
 uv tool install --editable .     # makes `qb` available everywhere
 qb ls                            # list sessions, most recent first
