@@ -62,7 +62,9 @@ The line under the buttons tells you, or a tip on **Costs**.
 
 1. On the server: `qb serve --remote --allow-host <tailscale name> --tls-cert … --tls-key …`.
 2. On the phone, open the link, sign in with the key and choose **read only** to look, or **read and run** to work.
-3. For a specific session: **More → Open here with Remote Control**, which also makes it reachable from the Claude app.
+3. Open a session and press **▶ Open here**: Claude Code runs on the server, in the phone's browser
+   ([Claude Code in the browser](03-sessions.md#claude-code-in-the-browser)).
+4. Or **More → Open here with Remote Control**, which also makes it reachable from the Claude app.
 
 ## 10. Handing work over to a teammate
 

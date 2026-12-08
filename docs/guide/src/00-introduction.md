@@ -6,7 +6,7 @@ continue the work in a fresh session, keep costs under control and, if you want,
 work with your other machines and your team.
 
 It does not replace Claude Code or copy it: when you open or resume a session from Quirebook,
-the real `claude` runs.
+the real `claude` runs, in your terminal or [right in the browser](03-sessions.md#claude-code-in-the-browser).
 
 ## The concepts, on one page
 

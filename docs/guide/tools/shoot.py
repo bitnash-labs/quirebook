@@ -77,6 +77,17 @@ def main():
         shot("35-archive", "#/archive", full=True)
         shot("36-trash", "#/trash")
         shot("37-shortcuts", "#/", before=lambda: (pg.keyboard.press("?"), pg.wait_for_timeout(400)))
+        # last: it starts the fake `claude` in a browser terminal, then closes it again
+        if not only or "08-terminal" in only:
+            pg.goto(BASE + f"#/session/{sid}")
+            pg.wait_for_timeout(800)
+            pg.locator("[data-act='webterm']").first.click(timeout=5000)
+            pg.wait_for_url("**/#/term/*", timeout=5000)
+            pg.wait_for_timeout(2500)
+            shot("08-terminal", wait=0)
+            pg.evaluate("""fetch('/api/terminals', {headers: {'X-Quirebook': '1'}}).then(r => r.json())
+                .then(l => Promise.all((l.terminals || l).map(t => fetch('/api/terminals/' + (t.tid || t.id),
+                      {method: 'DELETE', headers: {'X-Quirebook': '1'}}))))""")
         b.close()
         if errors:
             print("page errors:", errors)

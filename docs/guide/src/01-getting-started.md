@@ -66,8 +66,8 @@ tick steps, move cards, rename, send to the trash. To start over, run `make_demo
 
 Two limits of the sandbox:
 
-- **Open here**, **In the terminal** and **▶ Start** launch the fake `claude`, which does nothing. They are
-  there to show the dialogs, not to work.
+- **Open here**, **In the terminal** and **▶ Start** launch the fake `claude`: in the browser it replays the
+  end of the conversation and accepts input, but nothing is sent anywhere. It is there to show the screens, not to work.
 - Summaries made with **Summarise** all come out the same, because the fake `claude` writes them.
 
 To use the CLI on the sandbox:

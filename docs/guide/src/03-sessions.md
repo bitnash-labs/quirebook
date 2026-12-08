@@ -26,6 +26,21 @@ In the list, the project shows as the name of the folder the session started in.
   Without a graphical terminal it copies the command to the clipboard.
 - **↪ Continue in a new session** makes a [handoff](05-handoff.md): worth it when the context is large.
 
+### Claude Code in the browser
+
+![▶ Open here: Claude Code in a terminal inside the page (in the sandbox, a stand-in that replays the end of the conversation)](../img/08-terminal.png)
+
+**▶ Open here** gives you Claude Code without leaving the page: the real `claude --resume`, in a terminal
+inside the browser. You type exactly as you would in your own terminal, slash commands and permission
+prompts included.
+
+- The bar at the top follows the session live: **context** used and how much is left, the session's estimated
+  **cost** (with *+$… here* for what you spent since opening it), **output** tokens, **cache** hit rate and the model.
+- **← Session** takes you back to the detail; Claude keeps working meanwhile, and the green *running* dot
+  tells you it is still open.
+- Combined with [remote access](12-remote.md), it is how you work on a server or your home machine from
+  any browser, your phone included.
+
 Under the buttons, the grey line warns you when the context is heavy. In the example it is 236k tokens:
 resuming that session after a pause rewrites all of it to the cache, and that costs.
 

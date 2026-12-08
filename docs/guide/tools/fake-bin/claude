@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # Fake `claude` for the guide's sandbox: the real Claude Code can never start from here.
-import json, sys
+# With -p it returns a fixed summary; otherwise it stands in for an interactive session,
+# replaying the end of the transcript so the browser terminal has something to show.
+import glob, json, os, sys
 if "-p" in sys.argv:
     sys.stdin.read()
     print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.002,
@@ -9,5 +11,44 @@ if "-p" in sys.argv:
             "summary": "Converted the images to WebP and added lazy loading.", "status": "in_progress",
             "outcome": "Home page 40% lighter.", "next_steps": ["Convert the gallery images", "Measure again with Lighthouse"],
             "open_questions": [], "topics": ["performance", "images"]}}))
-else:
+    sys.exit()
+if not sys.stdin.isatty():
     print("This is the guide's fake claude: nothing was started.")
+    sys.exit()
+
+O, G, B, R = "\033[38;5;166m", "\033[90m", "\033[1m", "\033[0m"
+sid = next((sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a in ("--resume", "-r")), None)
+turns = []
+for f in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{sid}.jsonl")) if sid else []:
+    for line in open(f):
+        d = json.loads(line)
+        m = d.get("message") or {}
+        if d.get("type") == "user" and isinstance(m.get("content"), str):
+            turns.append(("user", m["content"]))
+        elif d.get("type") == "assistant":
+            for c in m.get("content", []):
+                if c.get("type") == "text":
+                    turns.append(("claude", c["text"]))
+                elif c.get("type") == "tool_use":
+                    arg = c["input"].get("file_path") or c["input"].get("command", "")
+                    turns.append(("tool", f"{c['name']}({os.path.basename(arg) if '/' in arg else arg})"))
+width = os.get_terminal_size().columns if sys.stdout.isatty() else 100
+print(f"\n {O}{B}✻ Claude Code{R} {G}· sandbox stand-in: the real one runs here{R}")
+print(f"   {G}{os.getcwd()}{' · session ' + sid[:8] if sid else ''}{R}\n")
+for kind, text in turns[-9:]:
+    if kind == "user":
+        print(f" {B}> {text}{R}\n")
+    elif kind == "claude":
+        print(f" {O}●{R} {text}\n")
+    else:
+        print(f"   {G}└ {text}{R}\n")
+print(f" {G}{'─' * (width - 2)}{R}")
+try:
+    while True:
+        line = input(f" {B}>{R} ")
+        if line.strip() in ("/exit", "/quit"):
+            break
+        if line.strip():
+            print(f"\n {O}●{R} {G}(sandbox: nothing is sent; the real Claude Code would answer here){R}\n")
+except (EOFError, KeyboardInterrupt):
+    pass
