@@ -434,7 +434,7 @@ def confirm(question: str, yes: bool, word: str | None = None) -> bool:
         sys.exit("Confirmation required: rerun with -y (no interactive terminal).")
     if word:
         return input(f"{question} Type '{word}' to confirm: ").strip() == word
-    return input(f"{question} [y/N] ").strip().lower() in ("s", "si", "sì", "y", "yes")
+    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
 
 
 def cmd_rm(args):

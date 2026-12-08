@@ -50,7 +50,6 @@ def main():
             return lambda: (pg.locator(sel).first.click(timeout=5000), pg.wait_for_timeout(600))
 
         shot("01-today", "#/")
-        shot("02-sessions", "#/sessions")
         pg.goto(BASE + "#/sessions")
         pg.wait_for_load_state("networkidle")
         sid = pg.evaluate(f"fetch('/api/sessions').then(r => r.json()).then(l => (l.sessions || l).find(s => s.session_id.startsWith('{AUTH}')).session_id)")
@@ -66,7 +65,6 @@ def main():
         shot("11-board-card", "#/tasks", before=click(".bcard, .card[data-card], [data-cid]"), el="dialog[open]")
         shot("12-board-by-session", "#/tasks", full=True, before=click("[data-btab='sessions']"))
         shot("13-board-people", "#/tasks", before=lambda: (click("[data-btab='board']")(), click("[data-bgroup='people']")()))
-        shot("20-projects", "#/projects")
         shot("21-project", f"#/project/{quote(str(SHOP), safe='')}", full=True, wait=1500)
         shot("22-new-project", "#/projects", before=click("button[data-act='init']"), el="dialog[open]")
         shot("23-rename", f"#/project/{quote(str(SHOP), safe='')}", before=click("[data-act='proj-rename']"),

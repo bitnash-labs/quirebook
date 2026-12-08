@@ -44,6 +44,6 @@ The same table is in **Machines → Where your data goes**.
 | A session doesn't show up | Check the *empty* filter and the project; if it is archived it has 🗄 |
 | Odd titles or costs after a Claude Code update | `qb doctor` |
 | The summary is missing or old (`*` in `qb ls`) | **Update the summary**, or `qb summarize --stale` |
-| "Sign in required" when opening the page | You are connecting as another user or from another machine: see [Remote access](12-remote.html) |
+| "Sign in required" when opening the page | You are connecting as another user or from another machine: see [Remote access](12-remote.md) |
 | Syncing asks for a password | Run `git fetch` once in a terminal, or set up an SSH key |
 | A project shows up twice | Two folders with the same id (a copy): Quirebook deliberately keeps them apart |

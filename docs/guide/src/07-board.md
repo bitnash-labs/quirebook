@@ -50,7 +50,7 @@ for each session *in progress* or *blocked*, the steps to tick, the open questio
 
 ## People
 
-**People**, next to *Columns*, gives one lane per person. It is meant for the [team board](11-team.html):
+**People**, next to *Columns*, gives one lane per person. It is meant for the [team board](11-team.md):
 on your own you see a single lane.
 
 ![People view](../img/13-board-people.png)

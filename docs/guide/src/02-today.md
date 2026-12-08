@@ -18,17 +18,17 @@ Only what needs fixing shows up here:
 - **sessions without an up-to-date summary**: **Summarise (haiku)** summarises them all, at about
   one cent each. Without a summary you don't know what is left in a session, and search finds less.
 - **sessions expire within 30 days**: Claude Code will delete them. Archive them or raise retention
-  ([Cleanup](09-cleanup.html)).
+  ([Cleanup](09-cleanup.md)).
 - **archive only**: sessions that now exist only in Quirebook's archive.
 - **in the trash**: sessions in the trash, still recoverable.
 - **Format warnings**: if a new version of Claude Code changes its file format and Quirebook can no longer
-  read it well, it says so here (see `qb doctor` in [Maintenance](13-maintenance.html)).
+  read it well, it says so here (see `qb doctor` in [Maintenance](13-maintenance.md)).
 
 ## To resume and Recent
 
 - **To resume**: sessions to pick up again. *Blocked* first, then *in progress*, each with its next step (→).
-  **↪ Continue** makes a [handoff](05-handoff.html).
+  **↪ Continue** makes a [handoff](05-handoff.md).
 - **Recent**: the latest sessions you used, with **▶ Open here** to reopen them in the browser.
 
 > **A good habit.** Open Today in the morning: clear *Needs attention* (usually that means summarising),
-> then pick from *To resume* or from the [Board](07-board.html).
+> then pick from *To resume* or from the [Board](07-board.md).

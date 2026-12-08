@@ -24,7 +24,7 @@ In the list, the project shows as the name of the folder the session started in.
   - **Close session** closes it the way you would close a terminal window. The conversation stays saved.
 - **In the terminal** opens `claude --resume` in a new terminal tab (Windows Terminal on WSL).
   Without a graphical terminal it copies the command to the clipboard.
-- **↪ Continue in a new session** makes a [handoff](05-handoff.html): worth it when the context is large.
+- **↪ Continue in a new session** makes a [handoff](05-handoff.md): worth it when the context is large.
 
 Under the buttons, the grey line warns you when the context is heavy. In the example it is 236k tokens:
 resuming that session after a pause rewrites all of it to the cache, and that costs.
@@ -69,9 +69,9 @@ The full view is **More → Tree** (`g t`).
 | Open here with Remote Control | Reopens it here and makes it reachable from claude.ai/code and the Claude app (phone) too |
 | Add tag | Your own labels (`qb tag`) |
 | Move to another project… | The session ended up in the wrong project. Only Quirebook's grouping changes; files are untouched |
-| Share with the team… / Keep private | See [Sharing](10-sharing.html) |
+| Share with the team… / Keep private | See [Sharing](10-sharing.md) |
 | Update the summary / Redo from scratch (sonnet) | An updated summary, or one redone with a stronger model |
-| Update the archive copy / Remove from the archive | See [Cleanup](09-cleanup.html) |
+| Update the archive copy / Remove from the archive | See [Cleanup](09-cleanup.md) |
 | Delete session… | Moves it to the trash, with warnings and a confirmation |
 
 ## Title

@@ -36,7 +36,7 @@ qb new -t daily
 Templates live in `~/.config/quirebook/templates.json`.
 
 > Don't confuse them with **project templates** (`base`, `python`, `web`), which prepare a whole
-> folder: they are in the [Projects](06-projects.html) chapter.
+> folder: they are in the [Projects](06-projects.md) chapter.
 
 ## From the CLI
 

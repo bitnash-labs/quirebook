@@ -39,12 +39,12 @@ The page refreshes itself every 30 seconds.
 
 ## How to use this guide
 
-1. Read **[Getting started](01-getting-started.html)**, which also explains the sandbox where you can try everything safely.
+1. Read **[Getting started](01-getting-started.md)**, which also explains the sandbox where you can try everything safely.
 2. Follow the chapters in the order you need things: sessions, new sessions, handoffs, projects,
    Board, costs, cleanup.
 3. Sharing, team and remote access come later, when you work on several machines or with other people.
-4. The **[Use cases](14-use-cases.html)** collect the typical scenarios with the steps to follow.
-5. The **[CLI reference](15-cli.html)** lists every `qb` command.
+4. The **[Use cases](14-use-cases.md)** collect the typical scenarios with the steps to follow.
+5. The **[CLI reference](15-cli.md)** lists every `qb` command.
 
 The screenshots come from the sandbox, with made-up data: two projects (*Shop API* and *blog*),
 a notes folder and a session started in the home folder.

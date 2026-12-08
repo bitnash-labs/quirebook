@@ -2,7 +2,8 @@
 
     uv run -q --with markdown python docs/guide/tools/build.py
 
-The chapters link images as ../img/..., so they also render on GitHub; the site gets its own copy.
+The chapters link images as ../img/... and each other as NN-name.md, so they also work on GitHub;
+the site gets its own copy of the images and .html links.
 """
 import html
 import re
@@ -28,6 +29,9 @@ def read_pages() -> list[dict]:
                                extension_configs={"toc": {"toc_depth": "2-2"}})
         text = p.read_text()
         body = md.convert(text).replace('src="../img/', 'src="img/')
+        # chapters link each other as .md (so they work on GitHub); the site has .html pages
+        body = re.sub(r'href="(\d\d-[a-z-]+)\.md(#[^"]*)?"',
+                      lambda m: f'href="{"index" if m[1].startswith("00") else m[1]}.html{m[2] or ""}"', body)
         title = re.search(r"^# (.+)$", text, re.M).group(1)
         # images become figures with a caption, clickable to full size
         body = re.sub(r'<p><img alt="([^"]*)" src="([^"]+)" ?/?></p>',

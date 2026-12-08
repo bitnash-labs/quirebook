@@ -9,7 +9,7 @@
 - **At the top**: last 7 and 30 days, average per session and the **share of input read from the cache**.
   The higher the better, because the cache costs far less.
 - **Tips to spend less**: concrete tips, each with its own button:
-  - **a huge session still in progress**: a [handoff](05-handoff.html) is better than resuming it;
+  - **a huge session still in progress**: a [handoff](05-handoff.md) is better than resuming it;
   - **a session started in the home folder**: there Claude finds neither CLAUDE.md nor memory; better to create a project;
   - **a CLAUDE.md that is too heavy**: it goes into every request; move the details into files read only when needed;
   - **cache poorly used**: long pauses, model changes, frequent compactions.
@@ -25,7 +25,7 @@ Token estimates from text (~3.5 characters per token) are indicative.
 qb costs --handoff
 ```
 
-It redoes the maths on your real sessions. The [Handoff](05-handoff.html#when-it-really-pays-off) chapter explains how to read the table.
+It redoes the maths on your real sessions. The [Handoff](05-handoff.md#when-it-really-pays-off) chapter explains how to read the table.
 
 ## Usage
 

@@ -1,6 +1,6 @@
 # Team
 
-The team uses the same mechanisms as [sharing](10-sharing.html), plus three things.
+The team uses the same mechanisms as [sharing](10-sharing.md), plus three things.
 
 ## Who works on what
 

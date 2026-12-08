@@ -52,7 +52,7 @@ def test_user_template_overrides_builtin(env):
     from quirebook import projinit
     d = projinit.user_templates_dir() / "base"
     (d / "files").mkdir(parents=True)
-    (d / "template.json").write_text(json.dumps({"description": "mio base", "first_prompt": "ciao {{name}}"}))
+    (d / "template.json").write_text(json.dumps({"description": "my base", "first_prompt": "hello {{name}}"}))
     (d / "files" / "NOTE.md").write_text("# {{name}}")
     t = projinit.list_templates()["base"]
     assert t["origin"] == "user" and t["files"] == ["NOTE.md"]

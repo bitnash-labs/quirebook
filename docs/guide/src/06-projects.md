@@ -27,15 +27,15 @@ files and Claude's automatic memory (`~/.claude/projects/<folder>/memory/`). The
 - **Files modified by multiple sessions**: shows up when two sessions touched the same file.
   - It is *high* if both are open now, *medium* if both were active in the last 24 hours.
   - It only sees Edit/Write, not changes made through Bash: an aid, not a guarantee.
-- **Sharing**: sharing with other machines and with the team ([chapter 10](10-sharing.html)).
+- **Sharing**: sharing with other machines and with the team ([chapter 10](10-sharing.md)).
 - **Shared context**: the `CLAUDE.md` files (project, `.claude/`, local and global) and the memory files,
   which you can open. This is what every session reads when it starts.
 
-## Creating a project: "+ New project"
+## Creating a project
 
 ![The New project window](../img/22-new-project.png)
 
-It prepares a folder, new or existing, for working with Claude:
+**Projects → + New project** prepares a folder, new or existing, for working with Claude:
 
 - a short `CLAUDE.md` with name, goal and working rules. It is short on purpose: it goes into every request, so it costs;
 - `.claude/settings.json` with permissions suited to the project type (`uv run`, `npm run`…);

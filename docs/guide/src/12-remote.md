@@ -47,4 +47,4 @@ A server that connects with the key can only read.
 ## This machine
 
 At the top of **Machines** is this machine's name (**Rename**, `qb machine name`), which appears on shared cards.
-At the bottom, **Where your data goes** sums up where your data goes ([Maintenance](13-maintenance.html)).
+At the bottom, **Where your data goes** sums up where your data goes ([Maintenance](13-maintenance.md)).

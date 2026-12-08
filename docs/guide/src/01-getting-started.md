@@ -15,7 +15,7 @@ The command is `qb`; `quirebook` and `cbs` (the old name) also work. The first t
 reads every session and saves an index in `~/.cache/quirebook/index.db`; after that it only rereads changed files.
 
 By default `qb serve` only answers this computer. To reach it from other devices, see
-[Remote access](12-remote.html).
+[Remote access](12-remote.md).
 
 ## The first thing to do: retention
 
@@ -26,7 +26,7 @@ To keep your history:
   in `~/.claude/settings.json`, after saving a copy.
 - Or `qb archive auto on` copies every session into Quirebook's archive, outside `~/.claude`.
 
-Details in [Cleanup and retention](09-cleanup.html).
+Details in [Cleanup and retention](09-cleanup.md).
 
 ## Moving around quickly
 

@@ -70,7 +70,7 @@ def test_share_writes_cards_without_transcripts(env, idx):
     from quirebook.tasks import State
     _init(env, env.proj_a)
     s = idx.find(SID_A)
-    s.ai_summary = {"goal": "Login", "summary": "Fatto il login", "status": "in_progress",
+    s.ai_summary = {"goal": "Login", "summary": "Login done", "status": "in_progress",
                     "next_steps": ["test e2e"], "open_questions": [], "topics": ["auth"]}
     idx.save_summary  # summaries come from the index in real use; here we pass the object
     st = State()

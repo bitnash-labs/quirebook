@@ -8,7 +8,7 @@ The same mechanism covers two cases: you alone on several machines (laptop and s
 
 ## Requirement: an initialised project
 
-Sharing needs the stable id of `.quirebook/project.json` ([Projects](06-projects.html)).
+Sharing needs the stable id of `.quirebook/project.json` ([Projects](06-projects.md)).
 The project also needs a git remote, because the cards travel with git.
 
 ## Turning sharing on
