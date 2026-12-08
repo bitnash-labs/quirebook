@@ -40,6 +40,13 @@ prompts included.
   tells you it is still open.
 - Combined with [remote access](12-remote.md), it is how you work on a server or your home machine from
   any browser, your phone included.
+- **On a phone or tablet** a bar under the terminal adds the keys their keyboards lack: **Esc** (stops Claude,
+  closes menus), **Tab**, **⇧Tab** (changes mode), the arrows, **^C** and **⏎**; **A−** and **A+** change the
+  text size, remembered on each device. Turning the phone sideways gives Claude more columns.
+- **Open on several devices at once**, it is the same Claude: everyone sees it live, but only one device types,
+  the one that opened it last, and the terminal takes that device's size. The others show *Watching: typing on …*
+  and a **Take control** button. When the device that types closes the page, the next one takes over. For a
+  separate Claude with its own conversation, use **More → Open a copy here (fork)** instead.
 
 Under the buttons, the grey line warns you when the context is heavy. In the example it is 236k tokens:
 resuming that session after a pause rewrites all of it to the cache, and that costs.

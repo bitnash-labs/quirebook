@@ -77,3 +77,42 @@ def test_webterm_buffer_trim_starts_at_line():
     buf = "\x1b[2K" + "a" * (webterm.MAX_BUFFER - 10) + "\nwhole line\n" + "b" * 100
     out = webterm._trim(buf)
     assert len(out) <= webterm.MAX_BUFFER and out.startswith("whole line")
+
+def test_webterm_one_tab_types_the_others_watch():
+    """Phone and tablet on one terminal: the tab opened last types and sets the size; the other
+    only watches until it takes control; when the writer leaves, the other one types again."""
+    import fcntl
+    import os
+    import struct
+    import termios
+    import tty
+    from quirebook.webterm import Term, TermManager
+    master, slave = os.openpty()
+    tty.setraw(slave)                       # so a single key can be read back without a newline
+    try:
+        m = TermManager()
+        t = Term(tid="x", argv=[], cwd="/", title="t", session_id=None, proc=None, fd=master)
+        size = lambda: struct.unpack("HHHH", fcntl.ioctl(master, termios.TIOCGWINSZ, b"\0" * 8))[:2]
+        drain = lambda q: [q.get_nowait() for _ in range(q.qsize())]
+
+        phone, qp = m.attach(t, "phone")
+        assert m.set_size(t, phone, 50, 30) and size() == (30, 50)
+        tablet, qt = m.attach(t, "tablet")
+        assert t.writer == tablet
+        assert m.set_size(t, tablet, 120, 40) and size() == (40, 120)
+        assert not m.set_size(t, phone, 51, 30) and size() == (40, 120)     # watchers don't resize
+        assert drain(qp)[-1] == {"t": "p", "writer": tablet,
+                                 "tabs": [{"id": phone, "name": "phone"}, {"id": tablet, "name": "tablet"}]}
+        assert not m.input(t, phone, "x") and m.input(t, tablet, "y")       # the phone's keys are dropped
+        assert os.read(slave, 10) == b"y"
+
+        assert m.take(t, phone) == (51, 30) and t.writer == phone
+        assert drain(qt)[-1]["writer"] == phone
+        m.detach(t, phone)                                  # the writer leaves: the tablet types again
+        assert t.writer == tablet and size() == (40, 120)
+        assert drain(qt)[-1]["tabs"] == [{"id": tablet, "name": "tablet"}]
+        m.detach(t, tablet)
+        assert t.writer is None and t.viewers == {}
+    finally:
+        os.close(master)
+        os.close(slave)

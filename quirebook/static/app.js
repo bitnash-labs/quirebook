@@ -729,12 +729,13 @@ function detachTerm() {
   if (T.onResize) window.removeEventListener("resize", T.onResize);
   if (T.observer) T.observer.disconnect();
   clearTimeout(T.statsTimer);
-  T.term = T.ws = T.fit = T.onResize = T.observer = null;
+  T.term = T.ws = T.fit = T.onResize = T.observer = null; T.watching = false;
   document.body.classList.remove("termmode");
 }
 const TERM_KEYS = [["Esc", "\x1b", "Escape: stops Claude, closes menus"], ["Tab", "\t", "Tab: completes"],
   ["⇧Tab", "\x1b[Z", "Shift+Tab: changes mode"], ["↑", "\x1b[A", "Up"], ["↓", "\x1b[B", "Down"],
   ["←", "\x1b[D", "Left"], ["→", "\x1b[C", "Right"], ["^C", "\x03", "Ctrl+C"], ["⏎", "\r", "Enter"]];
+const termFont = () => +localStorage.getItem("qbTermFont") || (innerWidth <= 760 ? 12.5 : 13.5);
 async function viewTerm(tid) {
   detachTerm();
   const [list, tok] = await Promise.all([api("/api/terminals"), api("/api/token"), ensureXterm()]);
@@ -748,12 +749,14 @@ async function viewTerm(tid) {
       <span class="tstats" id="tstats"></span>
       <button class="small danger" data-act="termclose" data-id="${tid}" title="Closes Claude (the session stays saved). If you only close the page, Claude stays active instead: you'll find it again under “Back to the terminal”.">Close<span class="x"> session</span></button>
     </div>
+    <div class="termctl" id="termCtl" hidden></div>
     <div id="termBox" style="position:relative"></div>
     <div class="termkeys" id="termKeys" aria-label="Keys">
-      ${TERM_KEYS.map(([label, , title], i) => `<button class="small" data-k="${i}" title="${esc(title)}">${esc(label)}</button>`).join("")}</div></div>`;
+      ${TERM_KEYS.map(([label, , title], i) => `<button class="small" data-k="${i}" title="${esc(title)}">${esc(label)}</button>`).join("")}
+      <span class="sep"></span><button class="small" data-font="-1" title="Smaller text">A−</button><button class="small" data-font="1" title="Larger text">A+</button></div></div>`;
   document.body.classList.add("termmode");
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-  const term = new Terminal({fontFamily: "ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace", fontSize: innerWidth <= 760 ? 12.5 : 13.5, cursorBlink: true,
+  const term = new Terminal({fontFamily: "ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace", fontSize: termFont(), cursorBlink: true,
     scrollback: 10000, allowProposedApi: false,
     theme: {background: "#1b1a18", foreground: "#ecebe8", cursor: "#fb923c", selectionBackground: "#5a4a3a"}});
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit);
@@ -762,18 +765,33 @@ async function viewTerm(tid) {
   Object.assign(T, {term, ws, fit});
   const sendSize = () => { if (ws.readyState === 1) ws.send(JSON.stringify({t: "r", cols: term.cols, rows: term.rows})); };
   ws.onopen = sendSize;
+  let me = null;
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
     if (m.t === "o") term.write(m.d);
     else if (m.t === "x") termEnded(tid, info, m.code);
+    else if (m.t === "hello") me = m.id;
+    else if (m.t === "p") showTermTabs(m, me, term);
   };
   ws.onclose = () => { if (T.ws === ws) $("#termState").outerHTML = `<span id="termState" class="warn">connection lost: reload the page</span>`; };
-  term.onData(d => { if (ws.readyState === 1) ws.send(JSON.stringify({t: "i", d})); });
+  term.onData(d => { if (ws.readyState === 1 && !T.watching) ws.send(JSON.stringify({t: "i", d})); });
+  $("#termCtl").addEventListener("click", e => {
+    if (!e.target.closest("[data-take]") || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({t: "take", cols: term.cols, rows: term.rows}));
+    term.focus();
+  });
   // keys a phone keyboard lacks: sent as the terminal would; pointerdown keeps the keyboard open
   $("#termKeys").addEventListener("pointerdown", e => {
+    const f = e.target.closest("button[data-font]");
+    if (f) {                                  // text size, remembered on this device
+      e.preventDefault();
+      const size = Math.max(8, Math.min(24, termFont() + +f.dataset.font));
+      localStorage.setItem("qbTermFont", size); term.options.fontSize = size; T.onResize();
+      return;
+    }
     const b = e.target.closest("button[data-k]"); if (!b) return;
     e.preventDefault();
-    if (ws.readyState === 1) ws.send(JSON.stringify({t: "i", d: TERM_KEYS[+b.dataset.k][1]}));
+    if (ws.readyState === 1 && !T.watching) ws.send(JSON.stringify({t: "i", d: TERM_KEYS[+b.dataset.k][1]}));
     term.focus();
   });
   term.onResize(sendSize);
@@ -814,6 +832,24 @@ function renderTermStats(s) {
     <span class="meta x" title="Model of the last reply">${esc((s.model || "").replace("claude-", ""))}</span>`;
 }
 
+// Several tabs or devices on one terminal: the one opened last types, the others watch.
+function showTermTabs(p, me, term) {
+  const box = $("#termCtl"); if (!box) return;
+  const writer = p.tabs.find(x => x.id === p.writer), others = p.tabs.filter(x => x.id !== me);
+  T.watching = !!me && p.writer !== me;
+  term.options.disableStdin = T.watching;
+  $("#termKeys")?.classList.toggle("off", T.watching);
+  if (T.watching) {
+    box.className = "termctl watch";
+    box.innerHTML = `<span class="grow">Watching: typing on <b>${esc(writer ? writer.name : "another tab")}</b>.</span>
+      <button class="small primary" data-take>Take control</button>`;
+  } else if (others.length) {
+    box.className = "termctl";
+    box.innerHTML = `<span class="grow">Also open on ${others.map(x => `<b>${esc(x.name)}</b>`).join(", ")}, watching only.</span>`;
+  }
+  box.hidden = !T.watching && !others.length;
+  requestAnimationFrame(() => T.onResize && T.onResize());
+}
 function termEnded(tid, info, code) {
   const st = $("#termState"); if (st) st.outerHTML = `<span id="termState" class="meta">ended</span>`;
   const btn = $('[data-act="termclose"]'); if (btn) btn.remove();

@@ -602,11 +602,14 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
             return
         t = terms.terms[tid]
         await ws.accept()
-        q: asyncio.Queue = asyncio.Queue()
-        await ws.send_json({"t": "o", "d": t.buffer})       # what has happened so far
+        dev = acc.get("device")
+        name = dev["name"] if dev else ("this computer" if acc.get("local") else "another browser")
+        so_far = t.buffer           # read and attach with no await between: no output is lost or doubled
+        cid, q = terms.attach(t, name)
+        await ws.send_json({"t": "hello", "id": cid})
+        await ws.send_json({"t": "o", "d": so_far})         # what has happened so far
         if t.exit_code is not None:
             await ws.send_json({"t": "x", "code": t.exit_code})
-        t.clients.add(q)
 
         async def sender():
             while True:
@@ -616,20 +619,22 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         try:
             while True:
                 msg = await ws.receive_json()
-                if msg.get("t") == "i" and isinstance(msg.get("d"), str):
-                    terms.write(t, msg["d"])
-                elif msg.get("t") == "r":
+                kind = msg.get("t")
+                if kind == "i" and isinstance(msg.get("d"), str):
+                    terms.input(t, cid, msg["d"])
+                elif kind in ("r", "take"):
                     cols, rows = int(msg.get("cols", 0)), int(msg.get("rows", 0))
-                    if first_size:          # just (re)connected: make Claude redraw
-                        first_size = False
-                        await terms.redraw(t, cols, rows)
-                    else:
-                        terms.resize(t, cols, rows)
+                    if kind == "take":
+                        terms.take(t, cid)
+                    applied = terms.set_size(t, cid, cols, rows)
+                    if applied and (first_size or kind == "take"):
+                        await terms.redraw(t, cols, rows)     # just (re)connected or took over
+                    first_size = False
         except (WebSocketDisconnect, RuntimeError, ValueError):
             pass
         finally:
             task.cancel()
-            t.clients.discard(q)
+            terms.detach(t, cid)
 
     @app.get("/api/sessions/{ref}/stamp")
     def session_stamp(ref: str):

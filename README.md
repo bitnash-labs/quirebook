@@ -176,6 +176,10 @@ It is the real Claude Code, with slash commands, permissions, `/rewind`. The sam
 - A session already open in another terminal is not reopened here (it would be written to in two
   places): close it there, or open a copy with *More → Open a copy here (fork)*.
 - Browser shortcuts (Ctrl+W, Ctrl+T, Ctrl+N…) remain the browser's.
+- Several tabs or devices on one terminal see the same output; only one types (the last to open it,
+  or whoever presses *Take control*), and the terminal takes that one's size, so keys don't mix
+  and Claude doesn't redraw for two screens. On touch screens a key bar adds Esc, Tab,
+  Shift+Tab, arrows, Ctrl+C, Enter and the text size.
 - Security: the browser cannot request arbitrary commands, only `claude` on Quirebook sessions.
   The WebSocket only accepts the Quirebook page (Origin check) with a token generated at
   each start; all requests that change anything require the `X-Quirebook` header, which

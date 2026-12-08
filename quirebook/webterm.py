@@ -41,14 +41,17 @@ class Term:
     buffer: str = ""
     exit_code: int | None = None
     baseline: dict | None = None        # session totals at the time of opening
-    clients: set = field(default_factory=set)       # one asyncio.Queue per connected tab
+    # One entry per connected tab: {"name", "q" (its asyncio.Queue), "size" (cols, rows)}. Every tab
+    # sees the output; only the writer types, and the terminal takes the writer's size.
+    viewers: dict = field(default_factory=dict)
+    writer: str | None = None
     decoder: codecs.IncrementalDecoder = field(
         default_factory=lambda: codecs.getincrementaldecoder("utf-8")(errors="replace"))
 
     def info(self) -> dict:
         return {"tid": self.tid, "title": self.title, "session_id": self.session_id,
                 "cwd": self.cwd, "started": self.started, "running": self.exit_code is None,
-                "exit_code": self.exit_code, "clients": len(self.clients)}
+                "exit_code": self.exit_code, "clients": len(self.viewers)}
 
 
 class TermManager:
@@ -106,8 +109,57 @@ class TermManager:
         self._broadcast(t, {"t": "x", "code": t.exit_code})
 
     def _broadcast(self, t: Term, msg: dict) -> None:
-        for q in list(t.clients):
-            q.put_nowait(msg)                # ordering is guaranteed by each tab's queue
+        for v in list(t.viewers.values()):
+            v["q"].put_nowait(msg)           # ordering is guaranteed by each tab's queue
+
+    # --- several tabs on one terminal: one writes, the others watch ----------------------
+    # Two devices typing into the same prompt would mix their keys, and two screen sizes would
+    # make Claude redraw for whichever resized last. The tab opened last writes; another one
+    # takes over with "take", and when the writer leaves, the most recent of the others writes.
+    def attach(self, t: Term, name: str) -> tuple[str, asyncio.Queue]:
+        cid = uuid.uuid4().hex[:8]
+        q: asyncio.Queue = asyncio.Queue()
+        t.viewers[cid] = {"name": name, "q": q, "size": None}
+        t.writer = cid
+        self._presence(t)
+        return cid, q
+
+    def detach(self, t: Term, cid: str) -> None:
+        if t.viewers.pop(cid, None) is None:
+            return
+        if t.writer == cid:
+            t.writer = next(reversed(t.viewers), None)          # the most recent of the others
+            size = t.viewers[t.writer]["size"] if t.writer else None
+            if size:
+                self.resize(t, *size)
+        self._presence(t)
+
+    def take(self, t: Term, cid: str) -> tuple[int, int] | None:
+        """This tab writes from now on: returns its size, for the redraw."""
+        if cid not in t.viewers:
+            return None
+        t.writer = cid
+        self._presence(t)
+        return t.viewers[cid]["size"]
+
+    def set_size(self, t: Term, cid: str, cols: int, rows: int) -> bool:
+        """Remembers a tab's size; only the writer's is applied. True if applied."""
+        if cid in t.viewers:
+            t.viewers[cid]["size"] = (cols, rows)
+        if t.writer == cid:
+            self.resize(t, cols, rows)
+            return True
+        return False
+
+    def input(self, t: Term, cid: str, data: str) -> bool:
+        if t.writer != cid:
+            return False                     # watching only: the keys are dropped
+        self.write(t, data)
+        return True
+
+    def _presence(self, t: Term) -> None:
+        self._broadcast(t, {"t": "p", "writer": t.writer,
+                            "tabs": [{"id": k, "name": v["name"]} for k, v in t.viewers.items()]})
 
     def write(self, t: Term, data: str) -> None:
         if t.exit_code is None:
