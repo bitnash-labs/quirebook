@@ -203,3 +203,21 @@ def test_qr_needs_an_allowed_host(env):
     with pytest.raises(ValueError):
         remote.pairing_link("other.example")
     assert remote.pairing_link(HOST)["host"] == HOST
+
+
+def test_sign_in_page_can_scan_the_qr(setup):
+    """The sign-in page offers a QR scanner (needed inside the installed app); before signing in only
+    its two scripts are reachable, nothing else under /static or the API."""
+    from quirebook.web import create_app
+    remote, key = setup
+    with client(create_app(remote_mode=True), "https") as c:
+        page = c.get("/login").text
+        assert 'id="scan"' in page and '<script src="/static/login.js?v=' in page
+        assert c.get("/static/login.js").status_code == 200
+        assert c.get("/static/vendor/jsQR.js").status_code == 200
+        for p in ("/static/app.js", "/static/vendor/xterm.js", "/static/manifest.webmanifest", "/api/sessions"):
+            assert c.get(p).status_code == 401, p
+        assert c.post("/static/login.js", headers=H).status_code in (401, 403, 405)
+        code, _ = remote.new_pairing()
+        page = c.get(f"/login?code={code}").text                     # a code is already there: no scanner
+        assert 'id="scan"' not in page and "login.js" not in page

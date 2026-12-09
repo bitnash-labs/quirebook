@@ -233,7 +233,9 @@ form{background:#fff;padding:28px;border-radius:12px;box-shadow:0 2px 12px #0002
 input[type=password],input[type=text]{width:100%;box-sizing:border-box;padding:9px;margin:6px 0 14px;font:inherit;border:1px solid #ccc;border-radius:8px}
 label{display:block}.opt{margin:4px 0 14px}.opt label{margin:6px 0}.meta{color:#666;font-size:13px}
 button{padding:9px 16px;font:inherit;border:0;border-radius:8px;background:#c96442;color:#fff;cursor:pointer}
-.err{color:#b3261e}</style></head><body><form method="post" action="/login">
+.err{color:#b3261e}#scan{background:#fff;color:#c96442;border:1px solid #c96442;width:100%;margin:0 0 14px}
+#scanbox video{width:100%;border-radius:8px;background:#000;margin:0 0 8px}
+</style>{script}</head><body><form method="post" action="/login">
 <p><b>Quirebook</b></p>
 {keyfield}
 <label>Name of this device
@@ -251,14 +253,22 @@ def login_page_html(key: str = "", error: str = "", run_ok: bool = True, code: s
         keyfield = (f'<input type="hidden" name="code" value="{escape(code, quote=True)}">'
                     f'<p class="meta">Signing in with a one-time code from a QR. It works once, within '
                     f'{remote.PAIRING_MINUTES} minutes of showing it.</p>')
-    else:
-        keyfield = ('<label>Access key of this machine (<code>qb remote key</code>)\n'
+        script = ""
+    else:           # the QR can also be scanned here (static/login.js): inside the installed app the
+                    # phone's camera app would open the link in the browser, not in the app
+        import hashlib
+        v = hashlib.sha256((STATIC / "login.js").read_bytes()).hexdigest()[:10]
+        script = f'<script src="/static/login.js?v={v}" defer></script>'
+        keyfield = ('<button type="button" id="scan" hidden>Scan the QR code</button>'
+                    '<div id="scanbox" hidden><video muted playsinline></video></div>'
+                    '<p class="meta" id="scanmsg" aria-live="polite"></p>'
+                    '<label>Access key of this machine (<code>qb remote key</code>)\n'
                     f'<input type="password" name="key" value="{escape(key, quote=True)}" '
                     f'autocomplete="current-password" {"" if key else "autofocus"}></label>')
     note = ("" if run_ok else '<p class="meta">Running needs HTTPS here: this connection is not encrypted '
             "(on the server: <code>qb serve --tls-cert …</code>, or <code>--allow-http-run</code> on an "
             "already encrypted network such as Tailscale).</p>")
-    return (LOGIN_PAGE.replace("{keyfield}", keyfield)
+    return (LOGIN_PAGE.replace("{script}", script).replace("{keyfield}", keyfield)
             .replace("{namefocus}", "autofocus" if key or code else "")
             .replace("{rundisabled}", "" if run_ok else "disabled").replace("{runnote}", note)
             .replace("{idle}", str(remote.DEVICE_IDLE_DAYS))
@@ -305,6 +315,9 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
                         max_age=remote.DEVICE_IDLE_DAYS * 86400)
         return resp
 
+    # What the sign-in page needs before signing in: its QR scanner, nothing else.
+    PUBLIC_STATIC = ("/static/login.js", "/static/vendor/jsQR.js")
+
     # Read-only devices: besides GET, only signing out. /api/token opens the terminals.
     READ_ONLY_DENIED = ("/api/token",)
 
@@ -314,7 +327,7 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         # (or, with --remote, to the host names allowed in remote.json).
         if not _host_ok(request.headers.get("host")):
             return JSONResponse({"detail": "host not allowed"}, status_code=403)
-        if request.url.path == "/login":
+        if request.url.path == "/login" or (request.method == "GET" and request.url.path in PUBLIC_STATIC):
             return await call_next(request)
         acc = _access(request)
         if acc is None:

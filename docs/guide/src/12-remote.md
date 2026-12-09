@@ -30,6 +30,10 @@ The [step-by-step with Tailscale](#step-by-step-with-tailscale) below gets you a
 2. Every browser that signs in becomes a **device**, with its own name and token (a cookie). The key does not stay in the browser.
    - **Easier: a QR code.** `qb remote qr` prints one in the terminal, and **Machines → Sign in a device
      with a QR code** shows one on screen. Scan it with the phone: it opens the sign-in page with no key to type.
+     If Quirebook is [installed as an app](01-getting-started.md#open-it-from-an-icon) on the phone, use
+     **Scan the QR code** on the app's own sign-in page instead: the phone's camera app would open the link
+     in the browser, and on an iPhone the app does not share the browser's sign-in. The button needs HTTPS
+     (browsers allow the camera only there).
      The code in it works **once, within 10 minutes**, so a photo of it taken later is useless; it is also
      cancelled by *Sign all out* and by a new key.
    - `qb serve --remote` prints neither the key nor a QR code, because what a start prints ends up in
