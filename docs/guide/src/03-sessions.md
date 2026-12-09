@@ -36,6 +36,8 @@ prompts included.
 
 - The bar at the top follows the session live: **context** used and how much is left, the session's estimated
   **cost** (with *+$… here* for what you spent since opening it), **output** tokens, **cache** hit rate and the model.
+- The session runs with the environment of `qb serve` (its `PATH` and variables), not of a new shell: if
+  Quirebook runs as a service, see [Keep it running](01-getting-started.md#keep-it-running-open-it-like-an-app).
 - **← Session** takes you back to the detail; Claude keeps working meanwhile, and the green *running* dot
   tells you it is still open.
 - Combined with [remote access](12-remote.md), it is how you work on a server or your home machine from

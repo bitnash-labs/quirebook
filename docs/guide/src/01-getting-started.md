@@ -22,6 +22,100 @@ reads every session and saves an index in `~/.cache/quirebook/index.db`; after t
 By default `qb serve` only answers this computer. To reach it from other devices, see
 [Remote access](12-remote.md).
 
+## Keep it running, open it like an app
+
+`qb serve` lives as long as the terminal that started it. On WSL, closing that terminal window ends
+every process started from it (`nohup` and `setsid` included), and the page suddenly says
+*This site can't be reached*. Two steps make Quirebook simply be there.
+
+### Open it from an icon
+
+Quirebook can be installed as an app from **Chrome or Edge**: open `http://127.0.0.1:8765`, then use the
+install icon at the right of the address bar, or the browser menu:
+
+- Chrome: **⋮ → Cast, save and share → Install page as app…**
+- Edge: **⋯ → Apps → Install this site as an app**
+
+It gets its own window, without tabs, and an icon in the Start menu or the dock. On WSL use the Windows
+browser: it reaches `127.0.0.1:8765` of WSL directly. If the option is missing, reload the page
+(Ctrl+Shift+R): a tab opened before updating Quirebook does not know it can be installed yet.
+Firefox on the desktop cannot install sites as apps; Firefox on Android can.
+
+The icon only opens the page: `qb serve` must be running, which is the next step.
+
+### Start it with the machine (Linux, WSL)
+
+A systemd **user service** starts `qb serve` by itself and restarts it if it stops. Paste this whole
+block **into your normal shell** (not into an editor, and not in a shell where the repository's `.venv` is
+active): the shell fills in the `qb` you use and **your `PATH`** while writing the unit.
+
+```bash
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/quirebook.service <<EOF
+[Unit]
+Description=Quirebook web UI (http://127.0.0.1:8765)
+
+[Service]
+ExecStart=$(command -v qb) serve
+WorkingDirectory=%h
+# Sessions opened in the browser terminal inherit this environment: keep your shell's PATH
+Environment="PATH=$PATH"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+grep -E 'ExecStart|PATH=' ~/.config/systemd/user/quirebook.service
+systemctl --user daemon-reload
+systemctl --user enable --now quirebook
+systemctl --user status quirebook                          # active (running)
+```
+
+The `grep` must show real paths: `ExecStart=/home/<you>/.local/bin/qb serve` and a long `PATH=…`. If it
+shows `$(command -v qb)` or `$PATH` as written above, the block did not go through the shell and the
+service fails with `status=203/EXEC`: paste the block again in a terminal, then run
+`systemctl --user daemon-reload` and `systemctl --user restart quirebook`.
+
+Why the `PATH` matters: Claude sessions opened with **▶ Open here** run with the environment of `qb serve`.
+A service does not read your shell profile, so with a short `PATH` those sessions would not find
+`claude` (if it lives in `~/.npm-global/bin` or `~/.local/bin`), and on WSL they would lose the Windows
+commands (`explorer.exe`, `powershell.exe`, …). If you change your `PATH` later, write the unit again.
+
+Then, depending on the system:
+
+- **Linux**: `loginctl enable-linger $USER` starts your user services at boot, even before you log in.
+- **WSL**: systemd must be on (`ps -p 1 -o comm=` prints `systemd`; otherwise add `[boot]` /
+  `systemd=true` to `/etc/wsl.conf` and run `wsl --shutdown` from Windows). The service starts with the
+  distribution, but **WSL stops when its last terminal closes**, and the service with it. Something on the
+  Windows side has to start WSL at logon and keep it running: a scheduled task, created from PowerShell
+  (`wsl -l -v` shows your distribution's name):
+
+  ```powershell
+  $a = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" `
+         -Argument "--headless wsl.exe -d Ubuntu-24.04 --exec /bin/sleep infinity"
+  $t = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+  $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  Register-ScheduledTask -TaskName "Quirebook - keep WSL running" -Action $a -Trigger $t -Settings $s
+  Start-ScheduledTask -TaskName "Quirebook - keep WSL running"
+  ```
+
+  `sleep infinity` keeps the distribution running; `conhost.exe --headless` keeps the task's window
+  hidden; `-ExecutionTimeLimit 0` stops Windows from ending the task after 72 hours. To remove it:
+  `Unregister-ScheduledTask -TaskName "Quirebook - keep WSL running"`.
+
+Good to know:
+
+- The service answers **only this computer**, as `qb serve` does by default. Don't add `--remote` to it:
+  start remote access by hand when you need it ([Remote access](12-remote.md)), so it is not always open.
+- `systemctl --user restart quirebook` (for example after updating Quirebook) closes the terminals open in
+  the browser, like stopping `qb serve`; the conversations stay saved.
+- Logs: `journalctl --user -u quirebook`. To remove it: `systemctl --user disable --now quirebook` and
+  delete the unit file.
+- **macOS** (not tested): a `launchd` agent in `~/Library/LaunchAgents/` with `ProgramArguments` set to
+  the path of `qb` and `serve`, `RunAtLoad` and `KeepAlive` true, and `PATH` in `EnvironmentVariables`
+  for the same reason as above.
+
 ## The first thing to do: retention
 
 Claude Code deletes transcripts older than `cleanupPeriodDays` days on its own (**30 by default**).

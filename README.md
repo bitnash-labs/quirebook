@@ -43,6 +43,9 @@ uv run qb serve              # web UI at http://127.0.0.1:8765
 
 To have `qb` available everywhere: `uv tool install --editable .`
 
+To start it with the machine (systemd user service) and open it from an icon (Chrome/Edge can install
+the page as an app), see [Keep it running](docs/guide/src/01-getting-started.md#keep-it-running-open-it-like-an-app).
+
 **[The guide](https://bitnash-labs.github.io/quirebook/)** ([source](docs/guide/src/00-introduction.md)) walks through every feature with screenshots and
 use cases, and comes with a sandbox to try it all on made-up data ([how](docs/guide/README.md)).
 
@@ -173,6 +176,8 @@ It is the real Claude Code, with slash commands, permissions, `/rewind`. The sam
   reconnects you and replays the last ~512 KB of output. **Close session** closes it like closing
   a terminal window (the conversation stays saved).
 - Stopping `qb serve` also closes its terminals.
+- The session runs with the environment of `qb serve` (`PATH` included), not of a new shell: this
+  matters when Quirebook runs as a service.
 - A session already open in another terminal is not reopened here (it would be written to in two
   places): close it there, or open a copy with *More → Open a copy here (fork)*.
 - Browser shortcuts (Ctrl+W, Ctrl+T, Ctrl+N…) remain the browser's.
@@ -568,7 +573,10 @@ before installing a VPN such as Tailscale.
   with a QR code* shows one in the page (`qb serve --remote --qr` prints one at start too; by default
   the start prints neither QR nor key, since it ends up in scrollback and logs). It carries a one-time
   code instead of the key: it signs in one device, once, within 10 minutes (only its hash is stored;
-  *Sign all out* and a new key cancel it). The device still chooses its name and scope.
+  *Sign all out* and a new key cancel it). The device still chooses its name and scope. The
+  sign-in page can also scan the QR itself (**Scan the QR code**, over HTTPS), which is what an
+  installed app needs: only the code is taken from the QR, the page stays on its own server. Before
+  signing in, only that page's two scripts (`login.js`, `vendor/jsQR.js`) are served.
 - A device signs in to **read only** (sessions, board, costs; the default) or to **read and
   run** (browser terminal, starting Claude, any change). Running needs HTTPS: over plain HTTP
   a device can only read, unless the server was started with `--allow-http-run`, which you
@@ -710,7 +718,7 @@ quirebook/cli.py       terminal commands
 quirebook/web.py       FastAPI API (localhost only, unless --remote)
 quirebook/terminal.py  opening Claude Code in a new terminal
 quirebook/webterm.py   terminals in the browser: PTY, WebSocket, reconnection
-quirebook/static/      web UI: index.html, app.js, app.css (no build)
+quirebook/static/      web UI: index.html, app.js, app.css (no build), manifest.webmanifest + icons (install as app)
 docs/guide/            the how-to guide: chapters, screenshots, sandbox and build scripts
 ```
 
@@ -745,5 +753,6 @@ Report security problems privately: see [SECURITY.md](SECURITY.md).
 ## License
 
 [MIT](LICENSE). The browser terminal includes [xterm.js](https://xtermjs.org/) (MIT, see
-`quirebook/static/vendor/LICENSE-xterm.txt`).
+`quirebook/static/vendor/LICENSE-xterm.txt`); the sign-in page's QR scanner includes
+[jsQR](https://github.com/cozmo/jsQR) (Apache-2.0, see `quirebook/static/vendor/LICENSE-jsqr.txt`).
 

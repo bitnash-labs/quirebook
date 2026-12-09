@@ -41,6 +41,8 @@ The same table is in **Machines → Where your data goes**.
 
 | Symptom | What to do |
 |---|---|
+| The page says *This site can't be reached* after closing a terminal (WSL) | `qb serve` stopped with it: [Keep it running](01-getting-started.md#keep-it-running-open-it-like-an-app) |
+| In the browser terminal Claude can't find a command your shell finds | It runs with the `PATH` of `qb serve`: for the service, write the unit again from your shell |
 | A session doesn't show up | Check the *empty* filter and the project; if it is archived it has 🗄 |
 | Odd titles or costs after a Claude Code update | `qb doctor` |
 | The summary is missing or old (`*` in `qb ls`) | **Update the summary**, or `qb summarize --stale` |

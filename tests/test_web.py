@@ -116,3 +116,17 @@ def test_webterm_one_tab_types_the_others_watch():
     finally:
         os.close(master)
         os.close(slave)
+
+
+def test_web_app_manifest(client):
+    """Issue #3: the page can be installed as an app (own window and icon) from Chrome/Edge."""
+    page = client.get("/").text
+    assert 'rel="manifest" href="/static/manifest.webmanifest" crossorigin="use-credentials"' in page
+    r = client.get("/static/manifest.webmanifest")
+    assert r.status_code == 200
+    m = r.json()
+    assert m["display"] == "standalone" and m["start_url"] == "/"
+    sizes = {i["sizes"] for i in m["icons"]}
+    assert {"192x192", "512x512"} <= sizes                    # what Chrome needs to offer "Install"
+    for i in m["icons"]:
+        assert client.get(i["src"]).status_code == 200
