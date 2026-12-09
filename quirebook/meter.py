@@ -116,8 +116,13 @@ def compact_threshold(model: str | None) -> int | None:
         return None
     for name, cfg in (s.get("modelSettings") or {}).items():
         if model and model.startswith(name) and isinstance(cfg, dict) and cfg.get("autoCompactWindow"):
-            return int(cfg["autoCompactWindow"])
-    return s.get("autoCompactWindow") if isinstance(s.get("autoCompactWindow"), int) else None
+            return _window(cfg["autoCompactWindow"])     # Claude Code also writes "auto" here
+    return _window(s.get("autoCompactWindow"))
+
+
+def _window(v) -> int | None:
+    """A fixed threshold is a positive integer; anything else ("auto", missing) means none."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
 
 
 def snapshot(m: Meter, baseline: dict | None) -> dict:

@@ -134,3 +134,25 @@ def test_doctor_and_api(env):
     with TestClient(create_app(), base_url="http://127.0.0.1:8765") as c:
         h = c.get("/api/format-health").json()
     assert h["ok"] and h["tested_version"] == parser.TESTED_VERSION
+
+
+@pytest.mark.parametrize("value, expected", [
+    (200000, 200000), ("auto", None), ("200000", None), (True, None), (0, None)])
+def test_compact_threshold_per_model_values(env, value, expected):
+    """Issue #1: Claude Code writes "autoCompactWindow": "auto" per model; that is no threshold,
+    and the terminal stats must not fail on it."""
+    from quirebook import meter
+    from quirebook.paths import claude_dir
+    (claude_dir() / "settings.json").write_text(json.dumps(
+        {"modelSettings": {"claude-fable-5-2": {"autoCompactWindow": value}}}))
+    assert meter.compact_threshold("claude-fable-5-2") == expected
+    assert meter.compact_threshold("claude-opus-5-5") is None       # other models: untouched
+
+
+def test_compact_threshold_top_level(env):
+    from quirebook import meter
+    from quirebook.paths import claude_dir
+    (claude_dir() / "settings.json").write_text(json.dumps({"autoCompactWindow": 150000}))
+    assert meter.compact_threshold("claude-opus-5-5") == 150000
+    (claude_dir() / "settings.json").write_text(json.dumps({"autoCompactWindow": "auto"}))
+    assert meter.compact_threshold("claude-opus-5-5") is None
