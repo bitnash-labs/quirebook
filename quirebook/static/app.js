@@ -120,7 +120,7 @@ window.addEventListener("hashchange", render);
 
 async function render() {
   const r = route();
-  if (r.view !== "term") detachTerm();
+  if (r.view !== "term") hideTerms();
   const navKey = {session: "sessions", project: "projects"}[r.view] || r.view;
   $$("#nav a, .navmore a").forEach(a => a.classList.toggle("sel", a.dataset.nav === navKey));
   const inMore = $(`.navmore a[data-nav="${CSS.escape(navKey)}"]`);   // a page of "More": its name on the button
@@ -713,7 +713,16 @@ async function viewTrash() {
 }
 
 // ============================================================ TERMINAL IN THE BROWSER
-const T = {term: null, ws: null, fit: null, onResize: null};
+// ============================================================ terminals in the browser, in tabs
+// One tab per terminal open on the server (GET /api/terminals). Each tab keeps its own xterm and
+// WebSocket while you move between tabs or to other pages, so switching is instant and keeps the
+// scrollback. A tab connects the first time it is shown; beyond MAX_LIVE_TABS the least recently
+// used one is disconnected (Claude keeps running on the server, and the last output comes back
+// when you return to it). Keeping a tab connected also keeps this browser the one that types in
+// it, until another device takes control.
+const MAX_LIVE_TABS = 8;
+const TT = {tabs: new Map(), active: null, token: null, built: false, pollTimer: null,
+            closed: new Set()};       // closed with ×: Claude may take a moment to exit, don't bring them back
 function loadScript(src) { return new Promise((ok, ko) => { const el = document.createElement("script"); el.src = src; el.onload = ok; el.onerror = ko; document.head.appendChild(el); }); }
 async function ensureXterm() {
   if (window.Terminal) return;
@@ -721,91 +730,391 @@ async function ensureXterm() {
   await loadScript("/static/vendor/xterm.js"); await loadScript("/static/vendor/addon-fit.js");
 }
 function guessTermSize() {   // initial estimate: xterm then corrects it with the fit
-  return {cols: Math.max(80, Math.floor((window.innerWidth - 30) / 8.4)), rows: Math.max(20, Math.floor((window.innerHeight - 110) / 18))};
-}
-function detachTerm() {
-  if (T.ws) { T.ws.onclose = null; T.ws.close(); }
-  if (T.term) T.term.dispose();
-  if (T.onResize) window.removeEventListener("resize", T.onResize);
-  if (T.observer) T.observer.disconnect();
-  clearTimeout(T.statsTimer);
-  T.term = T.ws = T.fit = T.onResize = T.observer = null; T.watching = false;
-  document.body.classList.remove("termmode");
+  return {cols: Math.max(80, Math.floor((window.innerWidth - 30) / 8.4)), rows: Math.max(20, Math.floor((window.innerHeight - 140) / 18))};
 }
 const TERM_KEYS = [["Esc", "\x1b", "Escape: stops Claude, closes menus"], ["Tab", "\t", "Tab: completes"],
   ["⇧Tab", "\x1b[Z", "Shift+Tab: changes mode"], ["↑", "\x1b[A", "Up"], ["↓", "\x1b[B", "Down"],
   ["←", "\x1b[D", "Left"], ["→", "\x1b[C", "Right"], ["^C", "\x03", "Ctrl+C"], ["⏎", "\r", "Enter"]];
 const termFont = () => +localStorage.getItem("qbTermFont") || (innerWidth <= 760 ? 12.5 : 13.5);
-async function viewTerm(tid) {
-  detachTerm();
-  const [list, tok] = await Promise.all([api("/api/terminals"), api("/api/token"), ensureXterm()]);
-  const info = list.find(t => t.tid === tid);
-  if (!info) { $("#app").innerHTML = `<div class="page"><div class="empty">This terminal no longer exists (the server was restarted or it was closed).<br><br><a class="link" href="#/sessions">Back to sessions</a></div></div>`; return; }
-  $("#app").innerHTML = `<div class="termview">
-    <div class="termbar">
-      ${info.session_id ? `<a class="link" href="#/session/${info.session_id}">← Session</a>` : `<a class="link" href="#/">← Today</a>`}
-      <span class="t ellipsis" style="max-width:260px">${esc(info.title)}</span><span id="termState" class="live">● running</span>
-      <span class="spacer"></span>
-      <span class="tstats" id="tstats"></span>
-      <button class="small danger" data-act="termclose" data-id="${tid}" title="Closes Claude (the session stays saved). If you only close the page, Claude stays active instead: you'll find it again under “Back to the terminal”.">Close<span class="x"> session</span></button>
-    </div>
+const termShown = () => !$("#termview").hidden;
+const activeTab = () => TT.tabs.get(TT.active);
+
+// Leaving the terminal page: the tabs stay connected in the background.
+function hideTerms() {
+  clearTimeout(TT.pollTimer);
+  if ($("#termview").hidden) return;
+  $("#termview").hidden = true; $("#app").hidden = false;
+  document.body.classList.remove("termmode");
+}
+
+function buildTermView() {
+  if (TT.built) return;
+  TT.built = true;
+  $("#termview").innerHTML = `
+    <div class="termtabs" id="termTabs" role="tablist" aria-label="Open terminals"></div>
+    <div class="termbar" id="termBar"></div>
     <div class="termctl" id="termCtl" hidden></div>
-    <div id="termBox" style="position:relative"></div>
+    <div id="termStack"></div>
     <div class="termkeys" id="termKeys" aria-label="Keys">
       ${TERM_KEYS.map(([label, , title], i) => `<button class="small" data-k="${i}" title="${esc(title)}">${esc(label)}</button>`).join("")}
-      <span class="sep"></span><button class="small" data-font="-1" title="Smaller text">A−</button><button class="small" data-font="1" title="Larger text">A+</button></div></div>`;
-  document.body.classList.add("termmode");
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-  const term = new Terminal({fontFamily: "ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace", fontSize: termFont(), cursorBlink: true,
-    scrollback: 10000, allowProposedApi: false,
-    theme: {background: "#1b1a18", foreground: "#ecebe8", cursor: "#fb923c", selectionBackground: "#5a4a3a"}});
-  const fit = new FitAddon.FitAddon(); term.loadAddon(fit);
-  term.open($("#termBox")); fit.fit(); term.focus();
-  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/term/${tid}?token=${encodeURIComponent(tok.token)}`);
-  Object.assign(T, {term, ws, fit});
-  const sendSize = () => { if (ws.readyState === 1) ws.send(JSON.stringify({t: "r", cols: term.cols, rows: term.rows})); };
-  ws.onopen = sendSize;
-  let me = null;
-  ws.onmessage = ev => {
-    const m = JSON.parse(ev.data);
-    if (m.t === "o") term.write(m.d);
-    else if (m.t === "x") termEnded(tid, info, m.code);
-    else if (m.t === "hello") me = m.id;
-    else if (m.t === "p") showTermTabs(m, me, term);
-  };
-  ws.onclose = () => { if (T.ws === ws) $("#termState").outerHTML = `<span id="termState" class="warn">connection lost: reload the page</span>`; };
-  term.onData(d => { if (ws.readyState === 1 && !T.watching) ws.send(JSON.stringify({t: "i", d})); });
+      <span class="sep"></span><button class="small" data-redraw title="Redraw the screen (Ctrl+L)">⟳</button>
+      <button class="small" data-font="-1" title="Smaller text">A−</button><button class="small" data-font="1" title="Larger text">A+</button></div>`;
+  $("#termBar").addEventListener("click", e => { if (e.target.closest("[data-tredraw]")) redrawTab(); });
+  $("#termBar").addEventListener("change", e => {
+    if (!e.target.matches("[data-tauto]")) return;
+    localStorage.setItem("qbTermAutoRedraw", e.target.checked ? "1" : "");
+    if (e.target.checked) redrawTab();
+  });
+  const tabs = $("#termTabs");
+  tabs.addEventListener("click", e => {
+    const x = e.target.closest("[data-tclose]"); if (x) return closeTab(x.dataset.tclose);
+    if (e.target.closest("[data-tadd]")) return openPalette("term");
+    const b = e.target.closest("[data-ttab]"); if (b) showTermTab(b.dataset.ttab);
+  });
+  tabs.addEventListener("wheel", e => {             // many tabs: the mouse wheel scrolls them sideways
+    if (tabs.scrollWidth <= tabs.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    e.preventDefault(); tabs.scrollLeft += e.deltaY;
+  }, {passive: false});
+  tabs.addEventListener("auxclick", e => {           // middle click closes, as in a browser
+    const b = e.target.closest("[data-ttab]"); if (b && e.button === 1) { e.preventDefault(); closeTab(b.dataset.ttab); }
+  });
+  tabs.addEventListener("keydown", e => {
+    const b = e.target.closest("[data-ttab]"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); showTermTab(b.dataset.ttab); }
+  });
   $("#termCtl").addEventListener("click", e => {
-    if (!e.target.closest("[data-take]") || ws.readyState !== 1) return;
-    ws.send(JSON.stringify({t: "take", cols: term.cols, rows: term.rows}));
-    term.focus();
+    const t = activeTab();
+    if (!e.target.closest("[data-take]") || !t?.ws || t.ws.readyState !== 1) return;
+    t.ws.send(JSON.stringify({t: "take", cols: t.term.cols, rows: t.term.rows}));
+    t.term.focus();
   });
   // keys a phone keyboard lacks: sent as the terminal would; pointerdown keeps the keyboard open
   $("#termKeys").addEventListener("pointerdown", e => {
     const f = e.target.closest("button[data-font]");
-    if (f) {                                  // text size, remembered on this device
+    if (f) {                                  // text size, remembered on this device, for every tab
       e.preventDefault();
       const size = Math.max(8, Math.min(24, termFont() + +f.dataset.font));
-      localStorage.setItem("qbTermFont", size); term.options.fontSize = size; T.onResize();
+      localStorage.setItem("qbTermFont", size);
+      for (const t of TT.tabs.values()) if (t.term) t.term.options.fontSize = size;
+      fitActive();
       return;
     }
+    if (e.target.closest("button[data-redraw]")) { e.preventDefault(); return redrawTab(); }
     const b = e.target.closest("button[data-k]"); if (!b) return;
     e.preventDefault();
-    if (ws.readyState === 1 && !T.watching) ws.send(JSON.stringify({t: "i", d: TERM_KEYS[+b.dataset.k][1]}));
-    term.focus();
+    const t = activeTab(); if (!t?.term) return;
+    if (t.ws?.readyState === 1 && !t.watching) t.ws.send(JSON.stringify({t: "i", d: TERM_KEYS[+b.dataset.k][1]}));
+    t.term.focus();
   });
-  term.onResize(sendSize);
-  const pollStats = async () => {
-    if (T.term !== term) return;
-    try { renderTermStats(await api(`/api/terminals/${tid}/stats`)); } catch (e) {}
-    T.statsTimer = setTimeout(pollStats, 4000);
-  };
-  pollStats();
-  T.onResize = () => { try { fit.fit(); } catch (e) {} };
-  window.addEventListener("resize", T.onResize);
-  T.observer = new ResizeObserver(() => requestAnimationFrame(T.onResize));   // also when only the layout changes
-  T.observer.observe($("#termBox"));
+  window.addEventListener("resize", fitActive);
+  new ResizeObserver(() => requestAnimationFrame(fitActive)).observe($("#termStack"));   // also when only the layout changes
 }
+// Fits the tab in front to its box. Sizes seen while a window is minimised, being moved or in the
+// middle of a layout change (a few columns, or none) are ignored: sent to Claude they would make it
+// redraw for a narrow screen, and those narrow lines would stay in the scrollback.
+function fitActive() {
+  const t = activeTab();
+  if (!termShown() || !t?.fit) return;
+  try {
+    const d = t.fit.proposeDimensions();
+    if (!d || !(d.cols >= 20) || !(d.rows >= 5)) return;
+    // One column less than fits: the fit leaves no gap before the scrollbar, so Claude's full-width
+    // lines would touch it (or slip under it by a pixel with display scaling).
+    const cols = d.cols - 1;
+    if (cols !== t.term.cols || d.rows !== t.term.rows) t.term.resize(cols, d.rows);
+  } catch (e) {}
+}
+// Moving the window to a screen with another scale changes the size of a character, not of the box:
+// no resize event comes, so fit again when the pixel ratio changes.
+(function watchPixelRatio() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => {
+    requestAnimationFrame(fitActive); watchPixelRatio();
+  }, {once: true});
+})();
+
+// The server's list is the truth: tabs appear for terminals opened elsewhere (another device, the
+// session page) and go when they are gone. An ended tab stays until you close it, to read the end.
+// keep: the terminal being opened. If its Claude already exited (an error at start), it still gets a
+// tab, so its last output and the end card can be read.
+async function syncTabs(keep = null) {
+  const list = await api("/api/terminals");
+  const seen = new Set();
+  for (const info of list) {
+    const t = TT.tabs.get(info.tid);
+    if (t && (info.running || t.term)) { seen.add(info.tid); t.info = {...t.info, ...info}; continue; }
+    if (TT.closed.has(info.tid) && info.running) continue;
+    if (!info.running && info.tid !== keep) {   // ended with no page attached: nothing to show, let the server forget it
+      TT.closed.delete(info.tid);
+      api(`/api/terminals/${info.tid}`, {method: "DELETE"}).catch(() => {});
+      continue;
+    }
+    seen.add(info.tid);
+    TT.tabs.set(info.tid, {tid: info.tid, info, term: null, ws: null, pane: null, unread: false, ended: false, used: 0});
+  }
+  for (const [tid, t] of TT.tabs) if (!seen.has(tid) && !t.ended) dropTab(tid);    // closed, or the server restarted
+  renderTabs(); refreshTermNav(list);
+}
+
+function renderTabs() {
+  const box = $("#termTabs"); if (!box) return;
+  const html = [...TT.tabs.values()].map((t, i) => {
+    const st = t.ended ? "ended" : t.info.status === "busy" ? "busy" : t.info.status === "idle" ? "idle" : "";
+    const what = t.ended ? "ended" : t.lost ? "connection lost" : t.info.status_label || "running";
+    const sel = t.tid === TT.active;
+    return `<div class="ttab ${sel ? "sel" : ""} ${st} ${t.unread ? "unread" : ""}" role="tab" tabindex="0" aria-selected="${sel}"
+        data-ttab="${esc(t.tid)}" title="${esc(t.info.title)} · ${esc(what)}${i < 9 ? ` · Alt+${i + 1}` : ""}">
+      <i class="dot" aria-hidden="true"></i><span class="tl">${esc(t.info.title || "Claude")}</span>
+      <button class="tx" data-tclose="${esc(t.tid)}" title="${t.ended ? "Remove the tab" : "Close Claude (the session stays saved)"}" aria-label="Close">×</button></div>`;
+  }).join("") + `<button class="ttab add" data-tadd title="Open another session in a new tab">+</button>`;
+  if (html === box._html) return;         // polled every few seconds: keep focus and hover when nothing changed
+  box.innerHTML = box._html = html;
+  box.querySelector(".sel")?.scrollIntoView({block: "nearest", inline: "nearest"});
+}
+
+function renderBar(t) {
+  const i = t.info;
+  const state = t.ended ? `<span id="termState" class="meta">ended</span>`
+    : t.lost ? `<span id="termState" class="warn">connection lost: click its tab to reconnect</span>`
+    : `<span id="termState" class="live">● running</span>`;
+  $("#termBar").innerHTML = `
+    ${i.session_id ? `<a class="link" href="#/session/${esc(i.session_id)}">← Session</a>` : `<a class="link" href="#/">← Today</a>`}
+    <span class="t ellipsis" style="max-width:260px">${esc(i.title)}</span>${state}
+    <span class="spacer"></span>
+    <span class="tstats" id="tstats"></span>
+    ${t.ended ? "" : `<button class="small" data-tredraw title="Redraw: fits the terminal to the window again and asks Claude to repaint the screen (Ctrl+L), keeping the conversation and what you are typing. Use it when the text looks squeezed into narrow columns or the cursor sits in the wrong place.">⟳<span class="x"> Redraw</span></button>
+      <label class="tauto x" title="Redraw by itself every time the window changes size or moves to another screen"><input type="checkbox" data-tauto ${termAutoRedraw() ? "checked" : ""}> auto</label>`}
+    ${t.ended ? "" : `<button class="small danger" data-act="termclose" data-id="${esc(t.tid)}" title="Closes Claude (the session stays saved). If you only leave the page, Claude stays active instead: its tab is still here when you come back.">Close<span class="x"> session</span></button>`}`;
+  if (t.stats && !t.ended && !t.lost) renderTermStats(t.stats);
+}
+
+// Several browser tabs or devices on one terminal: the one opened last types, the others watch.
+function renderCtl(t) {
+  const box = $("#termCtl"), p = t.presence;
+  $("#termKeys").classList.toggle("off", !!t.watching);
+  if (!p || t.ended) { box.hidden = true; return; }
+  const writer = p.tabs.find(x => x.id === p.writer), others = p.tabs.filter(x => x.id !== t.me);
+  if (t.watching) {
+    box.className = "termctl watch";
+    box.innerHTML = `<span class="grow">Watching: typing on <b>${esc(writer ? writer.name : "another tab")}</b>.</span>
+      <button class="small primary" data-take>Take control</button>`;
+  } else if (others.length) {
+    box.className = "termctl";
+    box.innerHTML = `<span class="grow">Also open on ${others.map(x => `<b>${esc(x.name)}</b>`).join(", ")}, watching only.</span>`;
+  }
+  box.hidden = !t.watching && !others.length;
+  requestAnimationFrame(fitActive);
+}
+
+function connectTab(t) {
+  const live = [...TT.tabs.values()].filter(x => x.term && x !== t).sort((a, b) => a.used - b.used);
+  while (live.length >= MAX_LIVE_TABS) {
+    const old = live.shift();
+    if (old.ended) dropTab(old.tid); else disconnectTab(old);   // an ended tab could not reconnect
+  }
+  const pane = document.createElement("div");
+  pane.className = "termpane";
+  $("#termStack").appendChild(pane);
+  const term = new Terminal({fontFamily: "ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace", fontSize: termFont(), cursorBlink: true,
+    scrollback: 10000, allowProposedApi: false,
+    theme: {background: "#1b1a18", foreground: "#ecebe8", cursor: "#fb923c", selectionBackground: "#5a4a3a"}});
+  const fit = new FitAddon.FitAddon(); term.loadAddon(fit);
+  term.open(pane);
+  term.attachCustomKeyEventHandler(e => !termShortcut(e));
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/term/${t.tid}?token=${encodeURIComponent(TT.token)}`);
+  Object.assign(t, {pane, term, fit, ws, me: null, presence: null, watching: false, lost: false});
+  // Only the tab on screen sends its size: a hidden one has none, and the server applies the
+  // writer's size, so a background tab must not shrink the terminal.
+  t.sendSize = () => { if (ws.readyState === 1 && t.tid === TT.active && termShown()) ws.send(JSON.stringify({t: "r", cols: term.cols, rows: term.rows})); };
+  ws.onopen = t.sendSize;
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.t === "o") {
+      term.write(m.d);
+      if (m.d && t.tid !== TT.active && !t.unread) { t.unread = true; renderTabs(); }
+    } else if (m.t === "x") tabEnded(t);
+    else if (m.t === "hello") t.me = m.id;
+    else if (m.t === "p") {
+      t.presence = m;
+      t.watching = !!t.me && m.writer !== t.me;
+      term.options.disableStdin = t.watching;
+      if (t.tid === TT.active) renderCtl(t);
+    }
+  };
+  ws.onclose = () => {
+    if (t.ws !== ws) return;
+    t.lost = true;
+    if (t.tid === TT.active && termShown()) renderBar(t);
+    renderTabs();
+  };
+  term.onData(d => { if (ws.readyState === 1 && !t.watching) ws.send(JSON.stringify({t: "i", d})); });
+  // While a window is being dragged to a new size the fit runs at every step: only the size it
+  // settles on goes to Claude, which would otherwise redraw (and leave lines behind) at each step.
+  term.onResize(() => {
+    clearTimeout(t.sizeTimer);
+    t.sizeTimer = setTimeout(() => { t.sendSize(); if (termAutoRedraw()) askRepaint(t); }, 250);
+  });
+}
+// Redraw: the terminal is fitted to its box again (and repainted by xterm), its size goes to Claude, and
+// Claude is asked to repaint with Ctrl+L, its documented "redraw the screen" key, which keeps the
+// conversation and the input. Only the device that types can send Ctrl+L; a watching one only refits.
+const termAutoRedraw = () => localStorage.getItem("qbTermAutoRedraw") === "1";
+function askRepaint(t) {
+  if (t.ended || t.watching || t.ws?.readyState !== 1) return;
+  setTimeout(() => { if (t.ws?.readyState === 1 && !t.watching) t.ws.send(JSON.stringify({t: "i", d: "\x0c"})); }, 150);
+}
+function redrawTab(t = activeTab()) {
+  if (!t?.term) return;
+  fitActive();
+  t.term.refresh(0, t.term.rows - 1);
+  clearTimeout(t.sizeTimer); t.sendSize();
+  askRepaint(t);
+  t.term.focus();
+}
+function disconnectTab(t) {
+  if (t.ws) { t.ws.onclose = null; t.ws.close(); }
+  if (t.term) t.term.dispose();
+  if (t.pane) t.pane.remove();
+  Object.assign(t, {ws: null, term: null, fit: null, pane: null, me: null, presence: null, watching: false, lost: false});
+}
+function dropTab(tid) {
+  const t = TT.tabs.get(tid); if (!t) return;
+  disconnectTab(t);
+  TT.tabs.delete(tid);
+  if (TT.active === tid) TT.active = null;
+}
+
+// × on a tab: a running Claude is closed first (it asks, like "Close session"); an ended tab just goes.
+async function closeTab(tid) {
+  const t = TT.tabs.get(tid); if (!t) return;
+  if (!t.ended) {
+    if (!await ask({title: "Close Claude?", ok: "Close", html: `<p>Closes <b>${esc(t.info.title)}</b>, like closing the terminal window: the session stays saved and you can reopen it.</p>`})) return;
+    try { await api(`/api/terminals/${tid}`, {method: "DELETE"}); } catch (e) { toast(e.message); return; }
+  }
+  TT.closed.add(tid);
+  const ids = [...TT.tabs.keys()], i = ids.indexOf(tid);
+  const wasActive = TT.active === tid;
+  dropTab(tid);
+  renderTabs();
+  if (!wasActive || !termShown()) return;
+  const next = ids[i + 1] ?? ids[i - 1];
+  if (next && TT.tabs.has(next)) showTermTab(next);
+  else go(t.info.session_id ? `#/session/${t.info.session_id}` : "#/");
+}
+
+function tabEnded(t) {
+  if (t.ended) return;
+  t.ended = true; t.info.running = false;
+  renderTabs();
+  if (t.tid === TT.active && termShown()) { renderBar(t); renderCtl(t); }
+  t.pane?.insertAdjacentHTML("beforeend", `<div class="termend card">
+    <b>Claude has closed</b><div class="meta" style="margin:4px 0 10px">Read the last message above. The conversation so far stays saved and you can reopen it.</div>
+    <div class="row" style="justify-content:center">
+      ${t.info.session_id ? `<button class="primary" data-act="webterm" data-id="${esc(t.info.session_id)}">Reopen here</button>
+      <a href="#/session/${esc(t.info.session_id)}"><button>Go to the session</button></a>` : `<a href="#/sessions"><button>Go to sessions</button></a>`}
+    </div></div>`);
+  api(`/api/terminals/${t.tid}`, {method: "DELETE"}).catch(() => {});    // the server can forget it
+}
+
+function activate(t) {
+  TT.active = t.tid; t.used = Date.now(); t.unread = false;
+  // "Reopen here" on an ended tab opens a new terminal for the same session: the old tab goes
+  for (const x of [...TT.tabs.values()])
+    if (x !== t && x.ended && x.info.session_id && x.info.session_id === t.info.session_id) dropTab(x.tid);
+  if (t.lost && !t.ended) disconnectTab(t);            // reconnect
+  if (!t.term) connectTab(t);
+  for (const x of TT.tabs.values()) if (x.pane) x.pane.hidden = x !== t;
+  renderTabs(); renderBar(t); renderCtl(t);
+  fitActive();
+  t.term.refresh(0, t.term.rows - 1);                  // it may have been written to while hidden
+  t.sendSize();         // the server redraws on the first size it gets from a new connection
+  t.term.focus();
+}
+function showTermTab(tid) {
+  if (tid === TT.active && termShown()) return viewTerm(tid);     // same tab: reconnects if needed
+  location.replace(`#/term/${encodeURIComponent(tid)}`);         // switching tabs does not pile up history
+}
+
+async function viewTerm(tid) {
+  buildTermView();
+  $("#app").hidden = true; $("#termview").hidden = false;
+  document.body.classList.add("termmode");
+  try {
+    const [, tok] = await Promise.all([syncTabs(tid), api("/api/token"), ensureXterm()]);
+    TT.token = tok.token;               // new at each server start
+  } catch (e) { hideTerms(); throw e; }
+  const r = route();
+  if (r.view !== "term" || r.arg !== tid) return;      // moved on meanwhile
+  const t = tid && TT.tabs.get(tid);
+  if (!t) return noActiveTab(tid ? "That terminal no longer exists (the server was restarted or it was closed)." : "");
+  activate(t);
+  clearTimeout(TT.pollTimer);
+  TT.pollTimer = setTimeout(pollTerms, 4000);
+}
+// #/term with no tab, or a tab that is gone: another tab if there is one, otherwise a note.
+function noActiveTab(why) {
+  const next = (TT.active && TT.tabs.get(TT.active)) || [...TT.tabs.values()].find(x => !x.ended) || [...TT.tabs.values()][0];
+  if (next) {
+    if (why) toast(why.replace(/ \(.*\)\./, ": showing another one."));
+    return location.replace(`#/term/${encodeURIComponent(next.tid)}`);
+  }
+  hideTerms();
+  $("#app").innerHTML = `<div class="page"><div class="empty">${esc(why || "No terminal is open.")}<br><br>
+    Open a session with <b>▶ Open here</b>.<br><br><a class="link" href="#/sessions">Go to sessions</a></div></div>`;
+}
+
+// While the terminals are on screen: the tab list (status, tabs opened elsewhere) and the
+// statistics of the tab in front.
+async function pollTerms() {
+  clearTimeout(TT.pollTimer);
+  if (!termShown()) return;
+  try {
+    await syncTabs();
+    if (!TT.active) return noActiveTab("That terminal is no longer open.");
+    const t = activeTab();
+    if (!t.ended && !t.lost) {
+      t.stats = await api(`/api/terminals/${t.tid}/stats`);
+      if (t === activeTab() && termShown()) renderTermStats(t.stats);
+    }
+  } catch (e) { /* server down: retry on the next round */ }
+  if (termShown()) TT.pollTimer = setTimeout(pollTerms, 4000);
+}
+
+// Alt+1…9 shows that tab, Alt+PageDown / Alt+PageUp the next / previous one. Alt is not Ctrl
+// (Claude Code and the shell use Ctrl keys) and these Alt keys mean nothing to Claude Code.
+// Returns true when the key was used here.
+function termShortcut(e) {
+  if (e.type !== "keydown" || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return false;
+  const ids = [...TT.tabs.keys()], i = ids.indexOf(TT.active);
+  const d = /^Digit([1-9])$/.exec(e.code);
+  const to = d ? ids[+d[1] - 1]
+    : e.code === "PageDown" ? ids[(i + 1) % ids.length]
+    : e.code === "PageUp" ? ids[(i - 1 + ids.length) % ids.length] : undefined;
+  if (to === undefined) return false;
+  e.preventDefault();
+  if (to !== TT.active) showTermTab(to);
+  return true;
+}
+document.addEventListener("keydown", e => {           // the same keys when the focus is not in a terminal
+  if (e.defaultPrevented || route().view !== "term" || $("dialog[open]") || document.activeElement?.closest?.(".xterm")) return;
+  termShortcut(e);
+});
+
+// "Terminal" in the header while terminals are open, so you can go back to them from any page.
+async function refreshTermNav(list) {
+  const nav = $("#navTerm"); if (!nav) return;
+  if (!list) try { list = await api("/api/terminals"); } catch (e) { return; }
+  const n = list.filter(t => t.running).length;
+  nav.hidden = !!S.readOnly || !n;
+  $("#termCount").textContent = n;
+}
+
+// Open a session in a tab: the tab it already has, otherwise a new terminal.
+async function openInTab(sid) {
+  const t = [...TT.tabs.values()].find(x => !x.ended && x.info.session_id === sid);
+  if (t) return showTermTab(t.tid);
+  try { const r = await post("/api/terminals", {session_id: sid, ...guessTermSize()}); go(`#/term/${r.tid}`); }
+  catch (e) { toast(e.message); }
+}
+
 function renderTermStats(s) {
   const box = $("#tstats"), st = $("#termState");
   if (!box || !s.session_id) return;
@@ -830,38 +1139,6 @@ function renderTermStats(s) {
     <span class="x" title="Tokens generated by Claude across the whole session">output <b>${fmtTok(s.total.tokens_out)}</b></span>
     <span class="x" title="Share of the input read from the cache (costs much less)">cache <b>${s.cache_ratio === null ? "–" : Math.round(s.cache_ratio * 100) + "%"}</b></span>
     <span class="meta x" title="Model of the last reply">${esc((s.model || "").replace("claude-", ""))}</span>`;
-}
-
-// Several tabs or devices on one terminal: the one opened last types, the others watch.
-function showTermTabs(p, me, term) {
-  const box = $("#termCtl"); if (!box) return;
-  const writer = p.tabs.find(x => x.id === p.writer), others = p.tabs.filter(x => x.id !== me);
-  T.watching = !!me && p.writer !== me;
-  term.options.disableStdin = T.watching;
-  $("#termKeys")?.classList.toggle("off", T.watching);
-  if (T.watching) {
-    box.className = "termctl watch";
-    box.innerHTML = `<span class="grow">Watching: typing on <b>${esc(writer ? writer.name : "another tab")}</b>.</span>
-      <button class="small primary" data-take>Take control</button>`;
-  } else if (others.length) {
-    box.className = "termctl";
-    box.innerHTML = `<span class="grow">Also open on ${others.map(x => `<b>${esc(x.name)}</b>`).join(", ")}, watching only.</span>`;
-  }
-  box.hidden = !T.watching && !others.length;
-  requestAnimationFrame(() => T.onResize && T.onResize());
-}
-function termEnded(tid, info, code) {
-  const st = $("#termState"); if (st) st.outerHTML = `<span id="termState" class="meta">ended</span>`;
-  const btn = $('[data-act="termclose"]'); if (btn) btn.remove();
-  const hint = $(".termhint"); if (hint) hint.remove();
-  const box = $("#termBox"); if (!box) return;
-  box.insertAdjacentHTML("beforeend", `<div class="termend card">
-    <b>Claude has closed</b><div class="meta" style="margin:4px 0 10px">Read the last message above. The conversation so far stays saved and you can reopen it.</div>
-    <div class="row" style="justify-content:center">
-      ${info.session_id ? `<button class="primary" data-act="webterm" data-id="${info.session_id}">Reopen here</button>
-      <a href="#/session/${info.session_id}"><button>Go to the session</button></a>` : `<a href="#/sessions"><button>Go to sessions</button></a>`}
-    </div></div>`);
-  api(`/api/terminals/${tid}`, {method: "DELETE"}).catch(() => {});
 }
 
 // ============================================================ ACTIONS
@@ -1296,8 +1573,12 @@ const GOTO = [["h", "#/", "Today"], ["s", "#/sessions", "Sessions"], ["t", "#/tr
               ["o", "#/projects", "Projects"], ["c", "#/costs", "Costs"], ["r", "#/reorg", "Tidy up"], ["m", "#/machines", "Machines"], ["u", "#/usage", "Usage"],
               ["a", "#/archive", "Archive"], ["x", "#/trash", "Trash"]];
 let kItems = [], kSel = 0, kProjects = null;
-async function openPalette() {
+// mode "term": the + of the terminal tabs, to pick a session to open in a new tab
+let kMode = null;
+async function openPalette(mode) {
   if ($("dialog[open]")) return;
+  kMode = mode === "term" ? "term" : null;
+  $("#kIn").placeholder = kMode ? "Open a session in a new tab…" : "Go to a session, project, page or action…";
   $("#kIn").value = ""; kSel = 0;
   $("#kDlg").showModal(); $("#kIn").focus();
   if (!S.sessions.length) loadSessions().then(paletteList).catch(() => {});
@@ -1316,17 +1597,28 @@ function paletteList() {
   ];
   const pages = GOTO.map(([k, h, lbl]) => ({kind: "page", t: lbl, sub: `g ${k}`, run: () => go(h)}));
   const projects = (kProjects || []).map(p => ({kind: "project", t: p.name, sub: p.root, run: () => go(`#/project/${encodeURIComponent(p.root)}`)}));
-  const sessions = S.sessions.filter(s => s.n_prompts > 0).map(s => ({kind: "session", t: s.title,
+  const sessions = S.sessions.filter(s => s.n_prompts > 0).map(s => ({kind: "session", t: s.title, id: s.session_id,
     sub: `${projName(s)} · ${ago(s.last_ts)}${s.live ? " · open" : ""}`, hay: `${s.title} ${projName(s)} ${s.session_id} ${s.tag || ""} ${s.first_prompt || ""} ${s.last_prompt || ""}`,
     run: () => go(`#/session/${s.session_id}`)}));
-  const all = [...pages, ...actions, ...projects, ...sessions];
-  kItems = (words.length ? all.filter(x => match(x.hay || `${x.t} ${x.sub || ""}`)) : [...pages, ...actions, ...sessions.slice(0, 8)]).slice(0, 60);
+  if (kMode === "term") {
+    const inTab = new Set([...TT.tabs.values()].filter(t => !t.ended).map(t => t.info.session_id));
+    for (const x of sessions) {
+      x.run = () => openInTab(x.id);
+      if (inTab.has(x.id)) { x.kind = "tab"; x.sub += " · in a tab"; }
+    }
+    const pick = [{kind: "action", t: "New session", run: () => openNew()}, ...sessions];
+    kItems = (words.length ? pick.filter(x => match(x.hay || x.t)) : pick.slice(0, 12)).slice(0, 60);
+  } else {
+    const all = [...pages, ...actions, ...projects, ...sessions];
+    kItems = (words.length ? all.filter(x => match(x.hay || `${x.t} ${x.sub || ""}`)) : [...pages, ...actions, ...sessions.slice(0, 8)]).slice(0, 60);
+  }
   kSel = Math.min(kSel, Math.max(0, kItems.length - 1));
   $("#kList").innerHTML = kItems.map((x, i) => `<div class="k ${i === kSel ? "sel" : ""}" data-k="${i}" role="option">
       <span class="kind">${x.kind}</span><span class="t">${esc(x.t)}</span><span class="meta">${esc(x.sub || "")}</span></div>`).join("")
     || `<div class="empty">Nothing found</div>`;
   $("#kList .k.sel")?.scrollIntoView({block: "nearest"});
 }
+$("#kDlg").addEventListener("close", () => { if (route().view === "term") activeTab()?.term?.focus(); });
 function paletteRun(i) { const x = kItems[i]; if (!x) return; $("#kDlg").close(); x.run(); }
 $("#kIn").addEventListener("input", () => { kSel = 0; paletteList(); });
 $("#kIn").addEventListener("keydown", e => {
@@ -1975,11 +2267,12 @@ setInterval(async () => {
   try {
     if (r.view === "sessions" || r.view === "session") { await loadSessions(); renderFilters(); renderList(r.arg); }
     else if (r.view === "home" || r.view === "tasks") await render();
-    refreshBadge(); refreshUsageChip();
+    refreshBadge(); refreshUsageChip(); if (r.view !== "term") refreshTermNav();
   } catch (e) { /* server down: retry on the next round */ }
 }, 30000);
 
 function showAccess(acc) {
+  S.readOnly = !!acc && acc.scope === "read" && !acc.local;     // cannot open terminals
   const bar = $("#roBar");
   if (!acc || acc.scope !== "read" || acc.local) { bar.hidden = true; return; }
   bar.hidden = false;
@@ -1991,5 +2284,5 @@ function showAccess(acc) {
 (async () => {
   try { S.caps = await api("/api/capabilities"); } catch (e) {}
   try { showAccess((await api("/api/machine")).access); } catch (e) {}
-  await render(); refreshBadge(); refreshUsageChip();
+  await render(); refreshBadge(); refreshUsageChip(); refreshTermNav();
 })();

@@ -172,6 +172,15 @@ pseudo-terminal and displays it with xterm.js (bundled in `quirebook/static/vend
 It is the real Claude Code, with slash commands, permissions, `/rewind`. The same applies to
 **Open here** in the "New session" window and to **↪ Continue in new session**.
 
+- Each session open in the browser has a **tab** above the terminal: switch with a click,
+  **Alt+1…9** or **Alt+PageDown/PageUp**, open another with **+**, close one with **×**. A tab keeps
+  its connection and scrollback while you look at another tab or page (up to 8 connected; beyond
+  that the least recently used one reconnects when you return). Its dot says whether that Claude
+  is working (orange) or waiting for you (green); bold means new output. **Terminal** in the header
+  leads back to them from any page.
+- **⟳ Redraw** refits the terminal to the window and sends Ctrl+L (Claude Code's redraw key, which
+  keeps the conversation and the input); **auto** does it after every resize. Resizes are sent to
+  Claude only once the window settles, never for a minimised (near-zero) window.
 - If you close the page Claude stays active: from the session detail, **▶ Back to terminal**
   reconnects you and replays the last ~512 KB of output. **Close session** closes it like closing
   a terminal window (the conversation stays saved).
