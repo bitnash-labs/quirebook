@@ -524,7 +524,14 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
 
     @app.get("/api/terminals")
     def term_list():
-        return [t.info() for t in terms.terms.values()]
+        """Every terminal, with Claude's status (busy = working, idle = waiting) for the tab bar."""
+        by_pid = {w["pid"]: w for w in live_mod.live_sessions().values()}
+        out = []
+        for t in terms.terms.values():
+            w = by_pid.get(getattr(t.proc, "pid", None)) if t.exit_code is None else None
+            out.append({**t.info(), "status": w["status"] if w else None,
+                        "status_label": w["status_label"] if w else None})
+        return out
 
     @app.post("/api/terminals")
     def term_open(body: TermIn):

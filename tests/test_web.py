@@ -130,3 +130,26 @@ def test_web_app_manifest(client):
     assert {"192x192", "512x512"} <= sizes                    # what Chrome needs to offer "Install"
     for i in m["icons"]:
         assert client.get(i["src"]).status_code == 200
+
+
+def test_terminal_list_carries_claude_status(env, monkeypatch):
+    """The tab bar shows which Claude is working and which is waiting: the list of terminals
+    carries the status of the claude process each one runs (none once it has ended)."""
+    from types import SimpleNamespace
+    from quirebook import live, webterm
+    from quirebook.web import create_app
+    made, base = [], webterm.TermManager
+    monkeypatch.setattr(webterm, "TermManager", type("Recording", (base,), {
+        "__init__": lambda self: (base.__init__(self), made.append(self))[0]}))
+    monkeypatch.setattr(live, "live_sessions", lambda: {
+        "s1": {"pid": 4242, "status": "idle", "status_label": "waiting"}})
+    with TestClient(create_app(), base_url="http://127.0.0.1:8765") as c:
+        m = made[0]
+        for tid, pid, code in (("a", 4242, None), ("b", 4343, None), ("c", 4242, 0)):
+            m.terms[tid] = webterm.Term(tid=tid, argv=[], cwd="/", title=tid, session_id=None,
+                                        proc=SimpleNamespace(pid=pid), fd=-1, exit_code=code)
+        try:
+            got = {t["tid"]: (t["status"], t["status_label"], t["running"]) for t in c.get("/api/terminals").json()}
+        finally:
+            m.terms.clear()             # fake processes: the server must not signal them on stopping
+    assert got == {"a": ("idle", "waiting", True), "b": (None, None, True), "c": (None, None, False)}

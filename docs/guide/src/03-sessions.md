@@ -40,6 +40,22 @@ prompts included.
   Quirebook runs as a service, see [Keep it running](01-getting-started.md#keep-it-running-open-it-like-an-app).
 - **← Session** takes you back to the detail; Claude keeps working meanwhile, and the green *running* dot
   tells you it is still open.
+- **Several sessions, in tabs.** Every session open in the browser gets a tab above the terminal, like a
+  terminal app with several tabs: click one to switch, instantly and with its scrollback, without going back
+  to the session list. **+** opens another session in a new tab (type to find it), **×** closes one (Claude
+  closes, the session stays saved), a middle click does the same. From the keyboard: **Alt+1…9** goes to that
+  tab, **Alt+PageDown** / **Alt+PageUp** to the next / previous one.
+  The dot on each tab says what that Claude is doing: **orange** working, **green** waiting for you; a tab in
+  **bold** has new output since you last looked at it. A tab whose Claude has ended stays, in italics, until you
+  close it, so you can read the last message (**Reopen here** replaces it with a new one).
+  Tabs belong to the server, not to the browser: a session opened on another device shows up here too.
+  While terminals are open, **Terminal** in the header (with how many) takes you back to them from any page.
+- **⟳ Redraw** puts the screen right when the text looks squeezed into narrow columns or the cursor sits above
+  the input line, which can happen after moving or resizing the window: the terminal is fitted to the window
+  again and Claude repaints the screen (it sends **Ctrl+L**, Claude Code's own redraw key, which keeps the
+  conversation and what you are typing; you can also press it yourself). Tick **auto** to redraw by itself
+  every time the window changes size or moves to a screen with another scale. While you drag the window
+  edge, only the size it settles on is sent to Claude, and sizes of a minimised window are ignored.
 - Combined with [remote access](12-remote.md), it is how you work on a server or your home machine from
   any browser, your phone included.
 - **On a phone or tablet** a bar under the terminal adds the keys their keyboards lack: **Esc** (stops Claude,

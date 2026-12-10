@@ -237,12 +237,49 @@
 
   /* --- terminal in the browser --- */
   .termview { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: #1b1a18; overflow: hidden; }
-  .termbar { display: flex; gap: 10px; align-items: center; padding: 7px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .termbar { display: flex; gap: 10px; align-items: center; padding: 7px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; min-width: 0; }
   .termbar .t { font-weight: 600; }
   /* No padding on the container: the fit addon measures the container and subtracts only the
      padding of the .xterm element, so the inner margin has to go there. */
-  #termBox { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
-  #termBox .xterm { padding: 6px 4px 4px 10px; height: 100%; }
+  /* One pane per tab, stacked: only the tab in front is shown. */
+  #termStack { flex: 1; min-height: 0; min-width: 0; overflow: hidden; position: relative; }
+  .termpane { position: absolute; inset: 0; }
+  .termpane[hidden], #termview[hidden], #app[hidden] { display: none; }
+  .termpane .xterm { padding: 6px 4px 4px 10px; height: 100%; }
+  /* xterm 6 draws its own scrollbar, but its CSS still gives the viewport overflow-y: scroll, so
+     browsers with classic scrollbars (Windows) also draw a native one under the text, peeking out
+     at the right edge with its arrows at the top and bottom. Scrolling is unchanged. */
+  .termpane .xterm .xterm-viewport { scrollbar-width: none; }
+  .termpane .xterm .xterm-viewport::-webkit-scrollbar { display: none; }
+  /* Tabs: one per terminal; the dot says what Claude is doing (orange working, green waiting),
+     bold means new output since you last looked at it. */
+  /* The line under the tabs is an inset shadow, which the selected tab paints over: no negative margin,
+     so the strip never gets taller than its box (that made it scroll). It scrolls sideways when there are
+     many tabs (wheel or drag), without showing a scrollbar. */
+  .termtabs { display: flex; gap: 2px; align-items: flex-end; padding: 5px 8px 0; background: var(--bg);
+    box-shadow: inset 0 -1px var(--line); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; flex: none; }
+  .termtabs::-webkit-scrollbar { display: none; }
+  .ttab { display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 230px; flex: none; padding: 4px 4px 5px 10px;
+    border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; color: var(--muted); cursor: pointer;
+    font-size: 13px; user-select: none; }
+  .ttab:hover { background: var(--chip); }
+  .ttab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .ttab.sel { background: var(--panel); border-color: var(--line); color: var(--text); }
+  .ttab .tl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ttab .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); opacity: .45; flex: none; }
+  .ttab.busy .dot { background: var(--accent); opacity: 1; animation: ttpulse 1.2s ease-in-out infinite; }
+  .ttab.idle .dot { background: var(--ok); opacity: 1; }
+  .ttab.unread .tl { color: var(--text); font-weight: 600; }
+  .ttab.idle.unread .dot { box-shadow: 0 0 0 3px var(--ok-soft); }
+  .ttab.ended .tl { font-style: italic; }
+  .ttab .tx { border: 0; background: none; color: inherit; padding: 0 5px; font-size: 15px; line-height: 1.2; opacity: .55; border-radius: 5px; }
+  .ttab .tx:hover { opacity: 1; background: var(--chip); }
+  button.ttab.add { border: 0; background: none; padding: 3px 10px 6px; font-size: 17px; line-height: 1; }
+  button.ttab.add:hover { background: var(--chip); color: var(--text); }
+  .tauto { display: flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+  .tauto input { margin: 0; }
+  @keyframes ttpulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .ttab.busy .dot { animation: none; } }
   .termend { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); text-align: center; z-index: 5;
     box-shadow: 0 8px 30px rgb(0 0 0 / .35); }
   .termhint { font-size: 12px; color: var(--muted); }
@@ -293,6 +330,9 @@
   .termbar { gap: 8px; padding: 6px 10px; flex-wrap: nowrap; }
   .termbar .t, .termbar .x { display: none; }
   .termbar a.link { white-space: nowrap; }
+  .termtabs { padding: 4px 4px 0; }
+  .ttab { max-width: 160px; padding-left: 8px; }
+  .ttab .tx { padding: 3px 7px; }                     /* a finger-sized close */
   .tstats { gap: 10px; font-size: 12px; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; }
   .tstats .gauge { width: 40px; }
 }
