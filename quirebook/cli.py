@@ -944,15 +944,16 @@ def cmd_serve(args):
                   "this machine's private-network address (with Tailscale: --host \"$(tailscale ip -4)\").")
         print(f"  allowed host names: {', '.join(hosts) or '(none: qb serve --remote --allow-host NAME)'}")
         remote.set_serving(scheme, args.port)
-        # No key and, unless asked, no QR here: what a start prints ends up in scrollback, logs and
-        # copy-pastes. A one-time QR is made when a device is to be signed in.
+        # No key here: what a start prints ends up in scrollback, logs and copy-pastes. The QR is only
+        # the address (a device that opens it still has to be approved).
         if hosts and args.qr:
-            link = remote.pairing_link()
-            print(f"\n  Scan this QR code with the device (one-time sign-in, valid {link['minutes']} minutes):")
+            link = remote.signin_link()
+            print("\n  Scan this QR code with the device, press Request access there, then approve it "
+                  "(Machines, or qb remote requests):")
             print(remote.qr_text(link["url"]))
         elif hosts:
-            print("  To sign in a device: qb remote qr (a one-time QR code), or Machines → Sign in a device "
-                  "with a QR code. The access key: qb remote key.")
+            print("  To sign in a device: open the address on it and press Request access, then approve it in "
+                  "Machines (or qb remote requests). qb remote qr shows the address as a QR code.")
         if args.tls_cert:
             print("  Other devices can sign in to read, or to read and run (terminal, starting Claude).")
         elif args.allow_http_run:
@@ -1202,7 +1203,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--tls-cert", metavar="FILE", help="HTTPS certificate (with --tls-key)")
     sp.add_argument("--tls-key", metavar="FILE", help="HTTPS private key (with --tls-cert)")
     sp.add_argument("--qr", action="store_true",
-                    help="with --remote: also print a one-time QR code to sign a device in (otherwise: qb remote qr)")
+                    help="with --remote: also print the sign-in address as a QR code (otherwise: qb remote qr)")
     sp.add_argument("--allow-http-run", action="store_true",
                     help="let devices signed in over plain HTTP run commands too: only on a network "
                          "that is already encrypted (Tailscale, WireGuard, SSH tunnel)")

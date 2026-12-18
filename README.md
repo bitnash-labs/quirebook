@@ -129,7 +129,9 @@ Also worth knowing:
 | `qb machine [name]` | this machine's name and id |
 | `qb serve --remote --host ADDR --allow-host NAME [--tls-cert F --tls-key F] [--allow-http-run]` | web UI reachable from other machines: devices sign in with the access key, to read or to run |
 | `qb remote key [--new]` / `allow-host NAME` / `deny-host NAME` | access key and allowed host names |
-| `qb remote devices` / `revoke ID\|NAME` / `revoke --all` | signed-in devices, and signing them out |
+| `qb remote requests` / `approve CODE [--run]` / `deny CODE` | devices asking to sign in: approve or deny them |
+| `qb remote devices` / `scope ID read\|run` / `revoke ID\|NAME` / `revoke --all` | linked devices: list, change permission, sign out |
+| `qb remote qr [HOST]` | the sign-in address as a QR code (it signs nobody in by itself) |
 | `qb remote add NAME URL KEY` / `rm NAME` / `status` | other machines running Quirebook |
 | `qb reorg` | suggestions to tidy up: empty, duplicate, stalled, misplaced, orphan, unsummarized |
 | `qb assign <id> <project folder>` / `qb assign <id> -` | put a session in another project (only in Quirebook) / undo |
@@ -567,33 +569,36 @@ qb serve --remote --host ADDRESS --allow-host NAME --tls-cert NAME.crt --tls-key
 - `--allow-host`: the name devices use to reach it (e.g. `myserver.tailnet.ts.net`).
 - `--tls-cert`/`--tls-key`: HTTPS, needed to *run* from other devices (with Tailscale:
   `tailscale cert NAME`; the name ends up in public certificate logs).
-- Then run `qb remote qr` and scan it with the device. For this computer's own browser, run an ordinary
+- Then open the address on the device (`qb remote qr` shows it as a QR code), press **Request access**
+  and approve it on this machine (**Machines**, or `qb remote approve CODE`). For this computer's own browser, run an ordinary
   `qb serve` alongside it: both share the same data.
 
 The guide has a [step-by-step setup with Tailscale](https://bitnash-labs.github.io/quirebook/12-remote.html#step-by-step-with-tailscale),
 WSL included, and what to do when the phone cannot reach it. On a work computer, ask your IT
 before installing a VPN such as Tailscale.
 
-- Every request not coming from this machine's own browser needs a sign-in. The **access
-  key** (`qb remote key`) is only used to sign in: each browser then becomes a **device**
-  with its own name and token (HttpOnly, SameSite=Strict cookie; only a hash of it is kept
-  on the server), and the key itself never stays in the browser.
-- **QR code sign-in.** `qb remote qr [HOST]` prints a QR code, and *Machines → Sign in a device
-  with a QR code* shows one in the page (`qb serve --remote --qr` prints one at start too; by default
-  the start prints neither QR nor key, since it ends up in scrollback and logs). It carries a one-time
-  code instead of the key: it signs in one device, once, within 10 minutes (only its hash is stored;
-  *Sign all out* and a new key cancel it). The device still chooses its name and scope. The
-  sign-in page can also scan the QR itself (**Scan the QR code**, over HTTPS), which is what an
-  installed app needs: only the code is taken from the QR, the page stays on its own server. Before
-  signing in, only that page's two scripts (`login.js`, `vendor/jsQR.js`) are served.
-- A device signs in to **read only** (sessions, board, costs; the default) or to **read and
+- Every request not coming from this machine's own browser needs a sign-in. Devices are
+  **linked like a messaging app's**: the device presses **Request access** and shows a short code;
+  this machine's own browser (a notice on every page, then **Machines**) or `qb remote approve CODE
+  [--run]` approves it after comparing the code, and **chooses its permission**, or denies it. A request
+  waits 3 minutes. Neither the address nor the QR code (`qb remote qr`, *Machines → Link a device*)
+  carries a secret: seeing them gets nobody in. Each linked device has its own name and token
+  (HttpOnly, SameSite=Strict cookie; only a hash of it is kept on the server).
+- The **access key** (`qb remote key`) is a spare way in, for when nobody can approve: it signs a
+  device in to **read only**. Running always goes through an approval. `qb serve --remote` prints
+  neither key nor QR (`--qr` prints the address as a QR), since a start ends up in scrollback and logs.
+- A device is **read only** (sessions, board, costs) or **read and
   run** (browser terminal, starting Claude, any change). Running needs HTTPS: over plain HTTP
   a device can only read, unless the server was started with `--allow-http-run`, which you
   should use only on a network that is already encrypted (Tailscale, WireGuard).
   An SSH tunnel (`ssh -L 8765:127.0.0.1:8765 server`) counts as this machine's own browser.
-- A device unused for 14 days is signed out; using it renews it. `qb remote devices` lists
-  them, `qb remote revoke ID|NAME` (or **Machines → Sign out**) signs one out, `--all` all
-  of them, and `qb remote key --new` changes the key and signs everybody out.
+- **Machines → Linked devices** lists them with name, kind (*Safari · iPad*, from the browser's
+  own description: a hint, not proof), permission, *active now* or last use, and when they were linked.
+  **Make read only** / **Allow run** changes the permission (`qb remote scope ID read|run`).
+- A device unused for 14 days is signed out; using it renews it. `qb remote revoke ID|NAME` (or
+  **Machines → Sign out**) signs one out, `--all` all of them and pending requests, and
+  `qb remote key --new` changes the key and signs everybody out.
+- Headers: strict CSP, `Permissions-Policy` (no camera, microphone, location…), and HSTS on HTTPS.
 - Other Quirebook servers send the key as `Authorization: Bearer` and can only read.
 - Only the listed host names are accepted (protection against DNS rebinding); behind a
   reverse proxy (`tailscale serve`, nginx) the public name must be listed, and the proxy's
@@ -762,6 +767,5 @@ Report security problems privately: see [SECURITY.md](SECURITY.md).
 ## License
 
 [MIT](LICENSE). The browser terminal includes [xterm.js](https://xtermjs.org/) (MIT, see
-`quirebook/static/vendor/LICENSE-xterm.txt`); the sign-in page's QR scanner includes
-[jsQR](https://github.com/cozmo/jsQR) (Apache-2.0, see `quirebook/static/vendor/LICENSE-jsqr.txt`).
+`quirebook/static/vendor/LICENSE-xterm.txt`).
 

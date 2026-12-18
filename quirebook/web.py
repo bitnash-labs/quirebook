@@ -213,6 +213,10 @@ class QrIn(BaseModel):
     host: str = ""
 
 
+class ScopeIn(BaseModel):
+    scope: str | None = None
+
+
 class DirsIn(BaseModel):
     dirs: list[str] = []
 
@@ -226,53 +230,61 @@ class TemplateIn(BaseModel):
     append_system_prompt: str | None = None
 
 
-LOGIN_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Quirebook · sign in</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
+LOGIN_STYLE = """<meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:15px system-ui,sans-serif;background:#f6f5f1;display:grid;place-items:center;min-height:100vh;margin:0}
-form{background:#fff;padding:28px;border-radius:12px;box-shadow:0 2px 12px #0002;width:360px}
+main{background:#fff;padding:28px;border-radius:12px;box-shadow:0 2px 12px #0002;width:360px;max-width:calc(100vw - 32px);box-sizing:border-box}
 input[type=password],input[type=text]{width:100%;box-sizing:border-box;padding:9px;margin:6px 0 14px;font:inherit;border:1px solid #ccc;border-radius:8px}
-label{display:block}.opt{margin:4px 0 14px}.opt label{margin:6px 0}.meta{color:#666;font-size:13px}
+label{display:block}.meta{color:#666;font-size:13px}details{margin-top:18px}summary{cursor:pointer;color:#666;font-size:13px}
 button{padding:9px 16px;font:inherit;border:0;border-radius:8px;background:#c96442;color:#fff;cursor:pointer}
-.err{color:#b3261e}#scan{background:#fff;color:#c96442;border:1px solid #c96442;width:100%;margin:0 0 14px}
-#scanbox video{width:100%;border-radius:8px;background:#000;margin:0 0 8px}
-</style>{script}</head><body><form method="post" action="/login">
-<p><b>Quirebook</b></p>
-{keyfield}
+.code{font:600 30px ui-monospace,monospace;letter-spacing:2px;text-align:center;margin:14px 0}
+.err{color:#b3261e}a{color:#c96442}</style>"""
+
+LOGIN_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Quirebook · sign in</title>
+{style}</head><body><main>
+<p><b>Quirebook</b></p>{error}
+<form method="post" action="/login/request">
 <label>Name of this device
-<input type="text" name="name" maxlength="60" placeholder="e.g. phone, office laptop" {namefocus}></label>
-<div class="opt"><label><input type="radio" name="scope" value="read" checked> Read only: sessions, board, costs</label>
-<label><input type="radio" name="scope" value="run" {rundisabled}> Read and run: terminal, starting Claude, changes</label>
-{runnote}</div>{error}
-<button>Sign in</button>
-<p class="meta">Signed out after {idle} days without use.</p></form></body></html>"""
+<input type="text" name="name" maxlength="60" placeholder="e.g. phone, iPad, office laptop" {namefocus}></label>
+<button>Request access</button>
+<p class="meta">You approve it on the computer where Quirebook runs (<b>Machines</b>, or
+<code>qb remote approve</code>), and choose there what this device may do.</p></form>
+<details {keyopen}><summary>Sign in with the access key (read only)</summary>
+<form method="post" action="/login">
+<label>Access key of this machine (<code>qb remote key</code>)
+<input type="password" name="key" value="{key}" autocomplete="current-password"></label>
+<label>Name of this device
+<input type="text" name="name" maxlength="60" placeholder="e.g. phone"></label>
+<button>Sign in to read</button>
+<p class="meta">With the key a device can only read. To run (terminal, starting Claude), request access.</p>
+</form></details>
+<p class="meta">Signed out after {idle} days without use.</p></main></body></html>"""
+
+WAIT_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Quirebook · waiting for approval</title>
+<meta http-equiv="refresh" content="2;url=/login/status">
+{style}</head><body><main>
+<p><b>Quirebook</b></p>
+<p>Waiting for approval of <b>{name}</b> ({agent}).</p>
+<div class="code">{code}</div>
+<p class="meta">On the computer where Quirebook runs, open <b>Machines</b> (a notice appears on every page),
+check that it shows this same code, and approve. This page goes on by itself.
+The request expires in {minutes} minutes.</p>
+<p class="meta"><a href="/login">Cancel</a></p></main></body></html>"""
 
 
-def login_page_html(key: str = "", error: str = "", run_ok: bool = True, code: str = "") -> str:
+def login_page_html(key: str = "", error: str = "") -> str:
     from html import escape
-    if code:            # from a QR code: no key to type, the one-time code goes along hidden
-        keyfield = (f'<input type="hidden" name="code" value="{escape(code, quote=True)}">'
-                    f'<p class="meta">Signing in with a one-time code from a QR. It works once, within '
-                    f'{remote.PAIRING_MINUTES} minutes of showing it.</p>')
-        script = ""
-    else:           # the QR can also be scanned here (static/login.js): inside the installed app the
-                    # phone's camera app would open the link in the browser, not in the app
-        import hashlib
-        v = hashlib.sha256((STATIC / "login.js").read_bytes()).hexdigest()[:10]
-        script = f'<script src="/static/login.js?v={v}" defer></script>'
-        keyfield = ('<button type="button" id="scan" hidden>Scan the QR code</button>'
-                    '<div id="scanbox" hidden><video muted playsinline></video></div>'
-                    '<p class="meta" id="scanmsg" aria-live="polite"></p>'
-                    '<label>Access key of this machine (<code>qb remote key</code>)\n'
-                    f'<input type="password" name="key" value="{escape(key, quote=True)}" '
-                    f'autocomplete="current-password" {"" if key else "autofocus"}></label>')
-    note = ("" if run_ok else '<p class="meta">Running needs HTTPS here: this connection is not encrypted '
-            "(on the server: <code>qb serve --tls-cert …</code>, or <code>--allow-http-run</code> on an "
-            "already encrypted network such as Tailscale).</p>")
-    return (LOGIN_PAGE.replace("{script}", script).replace("{keyfield}", keyfield)
-            .replace("{namefocus}", "autofocus" if key or code else "")
-            .replace("{rundisabled}", "" if run_ok else "disabled").replace("{runnote}", note)
+    return (LOGIN_PAGE.replace("{style}", LOGIN_STYLE)
+            .replace("{key}", escape(key, quote=True)).replace("{keyopen}", "open" if key else "")
+            .replace("{namefocus}", "" if key else "autofocus")
             .replace("{idle}", str(remote.DEVICE_IDLE_DAYS))
             .replace("{error}", f'<p class="err">{escape(error)}</p>' if error else ""))
+
+
+def wait_page_html(req: dict) -> str:
+    from html import escape
+    return (WAIT_PAGE.replace("{style}", LOGIN_STYLE).replace("{name}", escape(req["name"]))
+            .replace("{agent}", escape(req["agent"] or "unknown browser")).replace("{code}", escape(req["code"]))
+            .replace("{minutes}", str(remote.REQUEST_MINUTES)))
 
 
 def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastAPI:
@@ -315,8 +327,9 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
                         max_age=remote.DEVICE_IDLE_DAYS * 86400)
         return resp
 
-    # What the sign-in page needs before signing in: its QR scanner, nothing else.
-    PUBLIC_STATIC = ("/static/login.js", "/static/vendor/jsQR.js")
+    # Reachable before signing in: the sign-in page, asking for access and waiting for the answer.
+    SIGN_IN_PATHS = ("/login", "/login/request", "/login/status")
+    REQ_COOKIE = "quirebook_req"
 
     # Read-only devices: besides GET, only signing out. /api/token opens the terminals.
     READ_ONLY_DENIED = ("/api/token",)
@@ -327,7 +340,7 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         # (or, with --remote, to the host names allowed in remote.json).
         if not _host_ok(request.headers.get("host")):
             return JSONResponse({"detail": "host not allowed"}, status_code=403)
-        if request.url.path == "/login" or (request.method == "GET" and request.url.path in PUBLIC_STATIC):
+        if request.url.path in SIGN_IN_PATHS:
             return await call_next(request)
         acc = _access(request)
         if acc is None:
@@ -359,8 +372,12 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         host = request.headers.get("host")
         h["Content-Security-Policy"] = csp(host if host and _host_ok(host) else None)
         h["X-Content-Type-Options"] = "nosniff"
-        h["Referrer-Policy"] = "no-referrer"               # the sign-in link carries the key
-        if request.url.path.startswith("/api/") or request.url.path == "/login":
+        h["Referrer-Policy"] = "no-referrer"               # the sign-in link may carry the key
+        # No page here needs camera, microphone, location…: even injected code could not ask for them
+        h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=()"
+        if request.url.scheme == "https":                  # once on HTTPS, never back to plain HTTP
+            h["Strict-Transport-Security"] = "max-age=15552000"
+        if request.url.path.startswith("/api/") or request.url.path in SIGN_IN_PATHS:
             h["Cache-Control"] = "no-store"
         return resp
 
@@ -379,41 +396,55 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         return HTMLResponse(_page())
 
     @app.get("/login")
-    def login_page(request: Request, key: str = "", code: str = ""):
+    def login_page(request: Request, key: str = ""):
         if not remote_mode:
             return RedirectResponse("/", status_code=303)
-        # The link printed by `qb serve --remote` fills in the key, a QR code a one-time code:
-        # the device still chooses its name and scope (a GET never signs in, nor spends a code).
-        if code and not remote.pairing_ok(code):
-            return HTMLResponse(login_page_html(error="This QR code has expired or was already used: "
-                                                      "show a new one (qb remote qr).", run_ok=_run_ok(request)), 401)
-        return HTMLResponse(login_page_html(key, run_ok=_run_ok(request), code=code))
+        # The link printed by `qb serve --remote` may fill in the key (it signs in to read only).
+        # Links from older QR codes (?code=…) just land here: they no longer sign anyone in.
+        return HTMLResponse(login_page_html(key))
 
     @app.post("/login")
     async def login(request: Request):
+        """The access key signs a device in to read only; running needs an approved request."""
         if not remote_mode:
             return RedirectResponse("/", status_code=303)
-        if not _host_ok(request.headers.get("host")):
-            return JSONResponse({"detail": "host not allowed"}, status_code=403)
         from urllib.parse import parse_qs
         form = parse_qs((await request.body()).decode())
         field = lambda k: (form.get(k) or [""])[0]
-        key, code, scope = field("key"), field("code"), field("scope") or "read"
-        run_ok = _run_ok(request)
-        if code:
-            if not remote.pairing_ok(code):
-                return HTMLResponse(login_page_html(error="This QR code has expired or was already used: "
-                                                          "show a new one (qb remote qr).", run_ok=run_ok), 401)
-        elif not remote.key_ok(key):
-            return HTMLResponse(login_page_html(error="Wrong key.", run_ok=run_ok), 401)
-        if scope not in remote.SCOPES:
-            return HTMLResponse(login_page_html(key, "Choose read or run.", run_ok, code), 400)
-        if scope == "run" and not run_ok:
-            return HTMLResponse(login_page_html(key, "Running needs HTTPS on this server.", run_ok, code), 400)
-        if code and not remote.pairing_ok(code, use=True):       # spent now, after the checks above
-            return HTMLResponse(login_page_html(error="This QR code was just used.", run_ok=run_ok), 401)
-        token, _dev = remote.add_device(field("name"), scope)
+        if not remote.key_ok(field("key")):
+            return HTMLResponse(login_page_html(error="Wrong key."), 401)
+        token, _dev = remote.add_device(field("name"), "read", remote.describe_agent(request.headers.get("user-agent")))
         return _device_cookie(RedirectResponse("/", status_code=303), token, request.url.scheme == "https")
+
+    @app.post("/login/request")
+    async def login_request(request: Request):
+        if not remote_mode:
+            return RedirectResponse("/", status_code=303)
+        from urllib.parse import parse_qs
+        form = parse_qs((await request.body()).decode())
+        secret, _req = remote.new_request((form.get("name") or [""])[0],
+                                          remote.describe_agent(request.headers.get("user-agent")), _run_ok(request))
+        resp = RedirectResponse("/login/status", status_code=303)
+        resp.set_cookie(REQ_COOKIE, secret, httponly=True, samesite="strict", secure=request.url.scheme == "https",
+                        max_age=(remote.REQUEST_MINUTES + 1) * 60, path="/login")
+        return resp
+
+    @app.get("/login/status")
+    def login_status(request: Request):
+        if not remote_mode:
+            return RedirectResponse("/", status_code=303)
+        status, req = remote.claim(request.cookies.get(REQ_COOKIE))
+        if status == "pending":
+            return HTMLResponse(wait_page_html(req))
+        if status == "approved":
+            token, _dev = remote.add_device(req["name"], req["scope"], req["agent"])
+            resp = _device_cookie(RedirectResponse("/", status_code=303), token, request.url.scheme == "https")
+        else:
+            resp = HTMLResponse(login_page_html(error="The request was denied." if status == "denied" else
+                                                "The request expired or was not found: ask again."),
+                                403 if status == "denied" else 410)
+        resp.delete_cookie(REQ_COOKIE, path="/login")
+        return resp
 
     @app.post("/logout")
     def logout(request: Request):
@@ -1482,6 +1513,7 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         return {"remote_mode": remote_mode, "hosts": d["hosts"], "key_set": bool(d.get("key")),
                 "key": d.get("key") if local else None, "local": local,
                 "devices": remote.devices() if local else None, "idle_days": remote.DEVICE_IDLE_DAYS,
+                "requests": remote.requests() if local else None,
                 "allow_http_run": allow_http_run}
 
     @app.delete("/api/remote-access/devices/{dev_id}")
@@ -1489,6 +1521,32 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
         _local_only(request)
         try:
             return {"revoked": remote.revoke(dev_id)}
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/remote-access/requests")
+    def remote_requests(request: Request):
+        _local_only(request)
+        return remote.requests()
+
+    @app.post("/api/remote-access/requests/{req_id}")
+    def remote_decide(request: Request, req_id: str, body: ScopeIn):
+        """Approve a device's sign-in request with a scope, or deny it (scope null)."""
+        _local_only(request)
+        try:
+            return remote.decide(req_id, body.scope)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/remote-access/devices/{dev_id}/scope")
+    def remote_set_scope(request: Request, dev_id: str, body: ScopeIn):
+        _local_only(request)
+        try:
+            return remote.set_scope(dev_id, body.scope or "")
         except LookupError as e:
             raise HTTPException(404, str(e))
         except ValueError as e:
@@ -1503,7 +1561,7 @@ def create_app(remote_mode: bool = False, allow_http_run: bool = False) -> FastA
     def remote_qr(request: Request, body: QrIn):
         _local_only(request)
         try:
-            link = remote.pairing_link(body.host or None)
+            link = remote.signin_link(body.host or None)
         except (LookupError, ValueError) as e:
             raise HTTPException(400, str(e))
         return {**link, "svg": remote.qr_svg(link["url"])}

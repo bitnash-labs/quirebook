@@ -26,28 +26,41 @@ qb serve --remote --host ADDRESS --allow-host NAME --tls-cert NAME.crt --tls-key
 
 The [step-by-step with Tailscale](#step-by-step-with-tailscale) below gets you all three.
 
-1. **Access key** (`qb remote key`, or **Create key** on Machines): used only to sign in.
-2. Every browser that signs in becomes a **device**, with its own name and token (a cookie). The key does not stay in the browser.
-   - **Easier: a QR code.** `qb remote qr` prints one in the terminal, and **Machines → Sign in a device
-     with a QR code** shows one on screen. Scan it with the phone: it opens the sign-in page with no key to type.
-     If Quirebook is [installed as an app](01-getting-started.md#open-it-from-an-icon) on the phone, use
-     **Scan the QR code** on the app's own sign-in page instead: the phone's camera app would open the link
-     in the browser, and on an iPhone the app does not share the browser's sign-in. The button needs HTTPS
-     (browsers allow the camera only there).
-     The code in it works **once, within 10 minutes**, so a photo of it taken later is useless; it is also
-     cancelled by *Sign all out* and by a new key.
-   - `qb serve --remote` prints neither the key nor a QR code, because what a start prints ends up in
-     scrollback, logs and copy-pastes. Add `--qr` if you want a QR code at start anyway.
-3. When signing in you choose the permission:
-   - **read only** (default): sessions, Board, costs;
-   - **read and run**: browser terminal, starting Claude and any change. **It needs HTTPS.**
+Devices are linked the way you link a computer to a messaging app: **the new device asks, this machine
+approves**, and you decide here what it may do.
+
+1. **On the device** open Quirebook's address (with a QR code: **Machines → Link a device**, or
+   `qb remote qr`), write a name such as *phone* or *iPad* and press **Request access**. The device shows
+   a short code, for example `482-913`, and waits.
+2. **On this machine** a notice appears on every page: *iPad (Safari · iPad) wants to sign in · code 482-913*.
+   Check that the code is the one on the device, then in **Machines** choose:
+   - **Approve: read only**: sessions, Board, costs;
+   - **Approve: read and run**: browser terminal, starting Claude and any change. **It needs HTTPS.**
      Over plain HTTP a device can only read, unless the server runs with `--allow-http-run`, to use only on
-     a network that is already encrypted, like Tailscale or WireGuard.
-4. A device unused for 14 days is signed out.
-5. To manage devices:
-   - **Machines → Sign out** (or `qb remote revoke NAME`) signs one out;
-   - `qb remote revoke --all` signs them all out;
-   - `qb remote key --new` changes the key and signs everybody out.
+     a network that is already encrypted, like Tailscale or WireGuard;
+   - **Deny**.
+
+   Without a browser on this machine: `qb remote requests`, then `qb remote approve CODE [--run]` or
+   `qb remote deny CODE`. A request nobody answers expires after 3 minutes.
+3. The device goes on by itself. It is now a **linked device**, with its own name and token (a cookie).
+   The QR code is only the address: seeing or photographing it gets nobody in. On a phone or iPad with
+   Quirebook [installed as an app](01-getting-started.md#open-it-from-an-icon), request access from the
+   app itself: on an iPhone or iPad the app does not share the browser's sign-in.
+4. **Machines → Linked devices** lists every device like a messaging app does: name, kind of device
+   (*Chrome · Android*, *Safari · iPad*), permission, **● active now** or when it was last used, and when it
+   was linked. From there:
+   - **Make read only** / **Allow run** changes the permission without signing it out
+     (`qb remote scope ID read|run`);
+   - **Sign out** (or `qb remote revoke NAME`) signs one out; **Sign all out** (`qb remote revoke --all`)
+     signs them all out and drops pending requests.
+5. A device unused for 14 days is signed out.
+6. **Access key** (`qb remote key`, or **Create key** on Machines): a spare way in, for when you cannot
+   approve from this machine. On the sign-in page, *Sign in with the access key*: the device can **only
+   read**. `qb remote key --new` changes the key and signs everybody out. Other Quirebook servers use the
+   key to show this machine on their Machines page, also read only.
+
+`qb serve --remote` prints neither the key nor the QR code: what a start prints ends up in scrollback,
+logs and copy-pastes. Add `--qr` to print the address as a QR code at start.
 
 Only the listed host names are accepted (**Allowed host names**, `qb remote allow-host`).
 
@@ -120,8 +133,10 @@ machine:
 qb remote qr
 ```
 
-Scan the QR code with the phone and choose the device's name and *read only* or *read and run*. You do this
-once per device: it stays signed in as long as you use it at least every 14 days.
+Scan the QR code with the phone, write the device's name and press **Request access**; then approve it on the
+machine (a notice appears in Quirebook, or `qb remote requests` and `qb remote approve CODE --run`), choosing
+*read only* or *read and run*. You do this once per device: it stays signed in as long as you use it at least
+every 14 days.
 
 ### If the phone cannot reach it
 

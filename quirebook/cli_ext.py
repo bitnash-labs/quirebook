@@ -524,8 +524,37 @@ def cmd_remote(args):
         if not ds:
             print("No devices signed in.")
         for x in ds:
-            print(f"{x['id']}  {x['name'][:30]:30} {x['scope']:4}  signed in {x['created_at'][:10]}  "
-                  f"last used {x['last_used'][:16].replace('T', ' ')}  (until {x['expires_at'][:10]} if unused)")
+            print(f"{x['id']}  {x['name'][:24]:24} {(x['agent'] or '')[:20]:20} {x['scope']:4}  signed in {x['created_at'][:10]}  "
+                  f"last used {'now' if x['active'] else x['last_used'][:16].replace('T', ' ')}  "
+                  f"(until {x['expires_at'][:10]} if unused)")
+    elif a == "requests":
+        from datetime import datetime
+        rs = remote.requests()
+        if not rs:
+            print("No sign-in requests waiting.")
+        for x in rs:
+            until = datetime.fromisoformat(x["expires_at"]).astimezone().strftime("%H:%M:%S")
+            print(f"{x['code']}  {x['name'][:30]:30} {x['agent'][:24]:24}  until {until}"
+                  f"{'' if x['secure'] else '  (plain HTTP: read only)'}")
+        if rs:
+            print("Approve: qb remote approve CODE [--run]   ·   deny: qb remote deny CODE")
+    elif a in ("approve", "deny"):
+        if not args.value:
+            sys.exit(f"Usage: qb remote {a} CODE" + (" [--run]" if a == "approve" else "") + "   (qb remote requests)")
+        try:
+            r = remote.decide(args.value, ("run" if args.run else "read") if a == "approve" else None)
+        except (LookupError, ValueError) as e:
+            sys.exit(str(e))
+        print(f"{r['name']} ({r['agent']}): " + ("approved, " + ("read and run" if args.run else "read only")
+                                                 if a == "approve" else "denied"))
+    elif a == "scope":
+        if not args.value or args.url not in ("read", "run"):
+            sys.exit("Usage: qb remote scope DEVICE_ID read|run   (qb remote devices)")
+        try:
+            x = remote.set_scope(args.value, args.url)
+        except (LookupError, ValueError) as e:
+            sys.exit(str(e))
+        print(f"{x['name']}: {'read and run' if x['scope'] == 'run' else 'read only'}")
     elif a == "revoke":
         if not args.all and not args.value:
             sys.exit("Usage: qb remote revoke ID|NAME   or   qb remote revoke --all")
@@ -536,12 +565,12 @@ def cmd_remote(args):
         print("Signed out:", ", ".join(f"{x['name']} ({x['id']})" for x in gone) or "nobody")
     elif a == "qr":
         try:
-            link = remote.pairing_link(args.value)
+            link = remote.signin_link(args.value)
         except (LookupError, ValueError) as e:
             sys.exit(str(e))
         print(remote.qr_text(link["url"]))
-        print(f"Scan it with the device to sign in: once, within {link['minutes']} minutes ({link['host']}).")
-        print(f"Or open: {link['url']}")
+        print(f"Scan it with the device, press Request access there, then approve it here: qb remote requests.")
+        print(f"It is only the address ({link['url']}): it signs nobody in by itself.")
     elif a == "allow-host":
         print("Allowed host names:", ", ".join(remote.allow_host(args.value)))
     elif a == "deny-host":
@@ -703,12 +732,15 @@ def register(sub) -> None:
 
     sp = sub.add_parser("remote", help="remote access: key, allowed hosts, other servers")
     sp.add_argument("action", nargs="?", default="ls",
-                    choices=["ls", "key", "qr", "allow-host", "deny-host", "add", "rm", "status", "devices", "revoke"])
-    sp.add_argument("value", nargs="?", help="host name (also for qr), server name for add/rm, device id or name for revoke")
+                    choices=["ls", "key", "qr", "allow-host", "deny-host", "add", "rm", "status", "devices", "revoke",
+                             "requests", "approve", "deny", "scope"])
+    sp.add_argument("value", nargs="?", help="host name (also for qr), server name for add/rm, device id or name for "
+                                             "revoke, device id for scope, request code for approve/deny")
     sp.add_argument("url", nargs="?")
     sp.add_argument("key", nargs="?")
     sp.add_argument("--new", action="store_true", help="with key: create a new key (signs every device out)")
     sp.add_argument("--all", action="store_true", help="with revoke: sign every device out")
+    sp.add_argument("--run", action="store_true", help="with approve: let the device run too (terminal, starting Claude)")
     sp.set_defaults(func=cmd_remote)
 
     sp = sub.add_parser("reorg", help="suggestions to tidy up sessions and projects")

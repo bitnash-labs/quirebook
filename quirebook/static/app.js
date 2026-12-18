@@ -1404,7 +1404,7 @@ async function viewMachines() {
       <button class="small" data-act="machine-rename" data-name="${esc(me.name)}">Rename</button></div></div>
 
     <div class="card"><h2>Reach this machine from elsewhere</h2>
-      ${acc.remote_mode ? `<div class="box info">Remote access is <b>on</b>: other devices sign in with the access key, to read only or to read and run.
+      ${acc.remote_mode ? `<div class="box info">Remote access is <b>on</b>: a device asks to sign in and you approve it here, choosing read only or read and run (with the access key a device can only read).
           ${acc.allow_http_run ? "Running is allowed over plain HTTP too (the network must already be encrypted)." : "Over plain HTTP they can only read; running needs HTTPS."}</div>`
         : `<p class="meta">Off: Quirebook only answers this computer. To turn it on, restart with:</p>
            <div class="cmd"><code>qb serve --remote --host ADDRESS --allow-host ${esc(host)}</code><button class="small" data-copy="qb serve --remote --host ADDRESS --allow-host ${esc(host)}">Copy</button></div>
@@ -1418,10 +1418,17 @@ async function viewMachines() {
         <div class="lbl">Access key</div>
         <div class="row">${acc.key ? `<div class="cmd grow"><code id="accKey">••••••••••••</code><button class="small" data-act="key-show" data-key="${esc(acc.key)}">Show</button><button class="small" data-copy="${esc(acc.key)}">Copy</button></div>` : `<span class="meta">not created yet</span>`}
           <button class="small" data-act="key-new">${acc.key ? "New key" : "Create key"}</button></div>
-        <div class="row"><div class="lbl grow">Signed-in devices</div>${acc.hosts.length ? `<button class="small" data-act="dev-qr">Sign in a device with a QR code</button>` : ""}
+        <div class="row"><div class="lbl grow">Linked devices</div>${acc.hosts.length ? `<button class="small" data-act="dev-qr">Link a device</button>` : ""}
           ${acc.devices.length > 1 ? `<button class="small" data-act="dev-revoke-all">Sign all out</button>` : ""}</div>
-        ${acc.devices.map(x => `<div class="row"><span class="grow"><b>${esc(x.name)}</b> <span class="chip">${x.scope === "run" ? "read and run" : "read only"}</span>
-            <span class="meta">signed in ${esc(ago(x.created_at))} · last used ${esc(ago(x.last_used))}</span></span>
+        ${acc.requests.map(r => `<div class="box info row" id="req-${esc(r.id)}"><span class="grow"><b>${esc(r.name)}</b> <span class="meta">${esc(r.agent)}</span>
+            wants to sign in · code <b class="mono">${esc(r.code)}</b>
+            <span class="meta">Approve only if the device shows this same code.${r.secure ? "" : " Plain HTTP: it can only read."}</span></span>
+            <button class="small" data-act="req-ok" data-id="${esc(r.id)}" data-scope="read">Approve: read only</button>
+            ${r.secure ? `<button class="small primary" data-act="req-ok" data-id="${esc(r.id)}" data-scope="run">Approve: read and run</button>` : ""}
+            <button class="small" data-act="req-no" data-id="${esc(r.id)}" data-name="${esc(r.name)}">Deny</button></div>`).join("")}
+        ${acc.devices.map(x => `<div class="row"><span class="grow"><b>${esc(x.name)}</b> <span class="meta">${esc(x.agent || "")}</span> <span class="chip">${x.scope === "run" ? "read and run" : "read only"}</span>
+            <span class="meta">${x.active ? `<span class="live">● active now</span>` : `last used ${esc(ago(x.last_used))}`} · linked ${esc(ago(x.created_at))}</span></span>
+            <button class="small" data-act="dev-scope" data-id="${esc(x.id)}" data-name="${esc(x.name)}" data-scope="${x.scope === "run" ? "read" : "run"}">${x.scope === "run" ? "Make read only" : "Allow run"}</button>
             <button class="small" data-act="dev-revoke" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Sign out</button></div>`).join("") || `<p class="meta">None.</p>`}`
         : `<p class="meta">Key and allowed hosts can only be changed from this machine's own browser.</p>`}
     </div>
@@ -1524,14 +1531,32 @@ const ACT2 = {
   },
   async "dev-qr"() {
     const r = await post("/api/remote-access/qr");
-    await ask({title: "Sign in a device", ok: "Done", html: `<div class="qr">${r.svg}</div>
-      <p>Scan it with the phone's camera, then choose the device's name and what it can do.</p>
-      <p class="meta">For <b>${esc(r.host)}</b>. It works once, within ${r.minutes} minutes; the device must be able to reach
-        this machine (for example on the same Tailscale network). Anyone who scans it in time can sign in: show it only to your own devices.</p>`});
+    await ask({title: "Link a device", ok: "Done", html: `<div class="qr">${r.svg}</div>
+      <p>Scan it with the device's camera (or open <code>${esc(r.url)}</code>), press <b>Request access</b> there,
+        then approve it here: the request appears on this page, with a code to compare.</p>
+      <p class="meta">The QR code is only the address: nobody gets in without your approval. The device must be able to
+        reach this machine (for example on the same Tailscale network).</p>`});
     return render();
   },
+  async "req-ok"(d) {
+    try { const r = await post(`/api/remote-access/requests/${encodeURIComponent(d.id)}`, {scope: d.scope});
+      toast(`${r.name} approved: ${d.scope === "run" ? "read and run" : "read only"}`); }
+    catch (e) { toast(e.message); }
+    S.reqSeen = null; checkRequests(); return render();
+  },
+  async "req-no"(d) {
+    try { await post(`/api/remote-access/requests/${encodeURIComponent(d.id)}`, {scope: null}); toast(`${d.name} denied`); }
+    catch (e) { toast(e.message); }
+    S.reqSeen = null; checkRequests(); return render();
+  },
+  async "dev-scope"(d) {
+    if (d.scope === "run" && !await ask({title: `Let ${d.name} run?`, ok: "Allow run", html:
+        "<p>It will be able to use the terminal and start Claude here: full control of Claude Code on this machine.</p>"})) return;
+    await post(`/api/remote-access/devices/${encodeURIComponent(d.id)}/scope`, {scope: d.scope});
+    toast(`${d.name}: ${d.scope === "run" ? "read and run" : "read only"}`); return render();
+  },
   async "dev-revoke"(d) {
-    if (!await ask({title: `Sign out ${d.name}?`, ok: "Sign out", danger: true, html: "<p>That device will have to sign in again with the access key.</p>"})) return;
+    if (!await ask({title: `Sign out ${d.name}?`, ok: "Sign out", danger: true, html: "<p>To come back, that device will have to ask again and be approved.</p>"})) return;
     await api(`/api/remote-access/devices/${encodeURIComponent(d.id)}`, {method: "DELETE"}); toast(`${d.name} signed out`); return render();
   },
   async "dev-revoke-all"() {
@@ -2281,8 +2306,22 @@ function showAccess(acc) {
     : `Read only: this device (${esc(acc.device?.name || "browser")}) was signed in to read. <a class="link" data-act="sign-out">Sign out</a> and in again to run.`;
 }
 
+// Sign-in requests from other devices: a notice on every page of this machine's own browser.
+async function checkRequests() {
+  if (!S.me || !S.me.remote_mode || !S.me.access.local) return;
+  let rs = [];
+  try { rs = await api("/api/remote-access/requests"); } catch (e) { return; }
+  const bar = $("#reqBar"), key = rs.map(r => r.id).join(",");
+  bar.hidden = !rs.length;
+  bar.innerHTML = rs.map(r => `<b>${esc(r.name)}</b> (${esc(r.agent)}) wants to sign in · code <b class="mono">${esc(r.code)}</b>`).join("<br>")
+    + (rs.length ? ` · <a class="link" href="#/machines">Review</a>` : "");
+  if (S.reqSeen !== null && S.reqSeen !== undefined && key !== S.reqSeen && route().view === "machines" && !$("dialog[open]")) render();
+  S.reqSeen = key;
+}
+setInterval(() => { if (!document.hidden) checkRequests(); }, 3000);
+
 (async () => {
   try { S.caps = await api("/api/capabilities"); } catch (e) {}
-  try { showAccess((await api("/api/machine")).access); } catch (e) {}
+  try { S.me = await api("/api/machine"); showAccess(S.me.access); checkRequests(); } catch (e) {}
   await render(); refreshBadge(); refreshUsageChip(); refreshTermNav();
 })();

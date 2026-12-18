@@ -77,5 +77,7 @@
 | `qb team` · `qb team --templates DIR` | Who works on what · shared templates |
 | `qb machine [name]` | This machine's name |
 | `qb serve [--remote --host ADDR --allow-host NAME --tls-cert F --tls-key F --qr]` | Web UI ([remote access](12-remote.md)) |
-| `qb remote key [--new]` · `qr [HOST]` · `devices` · `revoke ID\|--all` | Key, QR code to sign in a device, devices |
+| `qb remote requests` · `approve CODE [--run]` · `deny CODE` | Devices asking to sign in: approve (read only, or read and run) or deny |
+| `qb remote devices` · `scope ID read\|run` · `revoke ID\|--all` | Linked devices: list, change permission, sign out |
+| `qb remote key [--new]` · `qr [HOST]` | The access key (signs in to read only), the sign-in address as a QR code |
 | `qb remote add NAME URL KEY` · `status` | Other machines |

@@ -5,7 +5,9 @@ Serving (qb serve --remote):
   listed in remote.json ("hosts") and requires a sign-in on every request that does not
   come from this machine's own browser (Host 127.0.0.1/localhost from a loopback address).
 
-  The access key is only used to sign in. Signing in creates a device: a random token kept
+  A device signs in by asking: this machine's own browser (or `qb remote approve`) approves
+  the request and chooses its scope, as when linking a device to a messaging app. The access
+  key also signs in, but only to read. Signing in creates a device: a random token kept
   in the quirebook_key cookie (HttpOnly, SameSite=Strict), stored here only as a hash, with
   a name and a scope:
     - read: sessions, board, costs; nothing can be changed or run;
@@ -41,11 +43,13 @@ LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "testclient"}
 COOKIE = "quirebook_key"
 SCOPES = ("read", "run")
 DEVICE_IDLE_DAYS = 14
-PAIRING_MINUTES = 10                     # a QR sign-in code is valid this long, and only once
-MAX_PAIRINGS = 20
+REQUEST_MINUTES = 3                      # a sign-in request waits this long for an answer
+MAX_REQUESTS = 5
+ACTIVE_SECONDS = 120                     # a device used this recently is shown as active now
 MAX_DEVICES = 50
 _TOUCH_EVERY = timedelta(hours=1)        # last use is written at most this often
 _lock = threading.RLock()
+_seen: dict[str, datetime] = {}          # device id -> last request (in memory, for "active now")
 
 
 def _path() -> Path:
@@ -60,7 +64,8 @@ def load() -> dict:
     d.setdefault("hosts", [])
     d.setdefault("remotes", [])
     d.setdefault("devices", [])
-    d.setdefault("pairings", [])
+    d.setdefault("requests", [])
+    d.pop("pairings", None)               # one-time QR codes, replaced by approved requests
     return d
 
 
@@ -88,41 +93,87 @@ def rotate_key() -> str:
         d = load()
         d["key"] = secrets.token_urlsafe(32)
         d["devices"] = []
-        d["pairings"] = []
+        d["requests"] = []
         _save(d)
         return d["key"]
 
 
-# --- one-time sign-in codes (the QR code) -------------------------------------------------
-# Scanning a QR is easier than typing the key, and safer than putting the key in it: the code
-# signs in one device, once, within PAIRING_MINUTES. Only its hash is stored.
+# --- sign-in requests (approved on this machine) ------------------------------------------
+# Like linking a device to a messaging app: the new device asks, this machine approves it and
+# decides what it may do. Nothing a device can see or scan signs it in: the QR code is only the
+# address. The requesting browser keeps a random secret (cookie) and shows a short code, which
+# the approval screen also shows, so you can tell your own request from someone else's.
 
-def new_pairing() -> tuple[str, str]:
-    """A one-time sign-in code: returns (code, expiry as ISO time)."""
-    code = secrets.token_urlsafe(24)
-    now = _now()
-    exp = _iso(now + timedelta(minutes=PAIRING_MINUTES))
+def _code() -> str:
+    n = f"{secrets.randbelow(1_000_000):06d}"
+    return f"{n[:3]}-{n[3:]}"
+
+
+def _live_requests(d: dict, now: datetime) -> list[dict]:
+    return [x for x in d["requests"] if x.get("expires_at", "") > _iso(now)]
+
+
+def _request_public(r: dict) -> dict:
+    return {k: r[k] for k in ("id", "name", "agent", "code", "secure", "created_at", "expires_at", "status")}
+
+
+def new_request(name: str, agent: str = "", secure: bool = False) -> tuple[str, dict]:
+    """A device asks to sign in: returns its secret (only in its cookie) and the request."""
+    secret, now = secrets.token_urlsafe(32), _now()
+    req = {"id": secrets.token_hex(4), "hash": _hash(secret), "name": _clean_name(name),
+           "agent": " ".join((agent or "").split())[:60], "code": _code(), "secure": bool(secure),
+           "created_at": _iso(now), "expires_at": _iso(now + timedelta(minutes=REQUEST_MINUTES)),
+           "status": "pending"}
     with _lock:
         d = load()
-        live = [x for x in d["pairings"] if x.get("expires_at", "") > _iso(now)]
-        d["pairings"] = (live + [{"hash": _hash(code), "expires_at": exp}])[-MAX_PAIRINGS:]
+        d["requests"] = (_live_requests(d, now) + [req])[-MAX_REQUESTS:]
         _save(d)
-    return code, exp
+    return secret, _request_public(req)
 
 
-def pairing_ok(code: str | None, use: bool = False) -> bool:
-    """Is the code valid? With use=True it is also spent: it cannot sign in a second device."""
-    if not code:
-        return False
-    h, now = _hash(code), _iso(_now())
+def requests() -> list[dict]:
+    """Requests waiting for an answer, oldest first."""
+    d = load()
+    return [_request_public(x) for x in _live_requests(d, _now()) if x["status"] == "pending"]
+
+
+def decide(req_id: str, scope: str | None) -> dict:
+    """Approves a request with this scope, or denies it (scope None)."""
+    if scope is not None and scope not in SCOPES:
+        raise ValueError("scope must be 'read' or 'run'")
+    with _lock:
+        d, now = load(), _now()
+        live = _live_requests(d, now)
+        r = next((x for x in live if x["status"] == "pending" and req_id in (x["id"], x["code"])), None)
+        if not r:
+            raise LookupError(f"No pending sign-in request '{req_id}' (it may have expired)")
+        if scope == "run" and not r["secure"]:
+            raise ValueError("This device connects over plain HTTP, so it can only read")
+        r["status"], r["scope"] = ("approved", scope) if scope else ("denied", None)
+        r["expires_at"] = _iso(now + timedelta(minutes=1))      # time for the device to collect it
+        d["requests"] = live
+        _save(d)
+    return _request_public(r)
+
+
+def claim(secret: str | None) -> tuple[str, dict | None]:
+    """What the requesting device gets: ("pending" | "denied" | "expired", request) or
+    ("approved", request with its scope); an answered request is used up."""
+    if not secret:
+        return "expired", None
+    h = _hash(secret)
     with _lock:
         d = load()
-        live = [x for x in d["pairings"] if x.get("expires_at", "") > now]
-        found = any(hmac.compare_digest(x["hash"], h) for x in live)
-        if use or len(live) != len(d["pairings"]):
-            d["pairings"] = [x for x in live if not (use and hmac.compare_digest(x["hash"], h))]
+        live = _live_requests(d, _now())
+        r = next((x for x in live if hmac.compare_digest(x["hash"], h)), None)
+        if r and r["status"] != "pending":
+            live = [x for x in live if x is not r]
+        if r is None or r["status"] != "pending" or len(live) != len(d["requests"]):
+            d["requests"] = live
             _save(d)
-    return found
+    if r is None:
+        return "expired", None
+    return r["status"], {**_request_public(r), "scope": r.get("scope")}
 
 
 def set_serving(scheme: str, port: int) -> None:
@@ -133,9 +184,9 @@ def set_serving(scheme: str, port: int) -> None:
         _save(d)
 
 
-def pairing_link(host: str | None = None) -> dict:
-    """A new one-time code and the sign-in link that carries it, for an allowed host name
-    (the first one by default: names before bare addresses)."""
+def signin_link(host: str | None = None) -> dict:
+    """The sign-in page's address on an allowed host name (the first one by default: names
+    before bare addresses). It carries no secret: a device that opens it still has to be approved."""
     d = load()
     hosts = sorted(d["hosts"], key=lambda h: h.replace(".", "").isdigit())
     if host:
@@ -147,9 +198,35 @@ def pairing_link(host: str | None = None) -> dict:
     else:
         raise LookupError("No allowed host names yet: qb serve --remote --allow-host NAME")
     srv = d.get("serving") or {"scheme": "https", "port": 8765}
-    code, exp = new_pairing()
-    return {"url": f"{srv['scheme']}://{host}:{srv['port']}/login?code={code}", "host": host,
-            "expires_at": exp, "minutes": PAIRING_MINUTES}
+    return {"url": f"{srv['scheme']}://{host}:{srv['port']}/login", "host": host}
+
+
+def describe_agent(ua: str | None) -> str:
+    """'Safari · iPad', 'Chrome · Android'…: what kind of device asked, from its User-Agent.
+    Only a hint for the approval screen (a browser can claim anything)."""
+    ua = ua or ""
+    if "iPad" in ua or ("Macintosh" in ua and "Mobile/" in ua):      # iPadOS asks for desktop pages
+        os_ = "iPad"
+    elif "iPhone" in ua:
+        os_ = "iPhone"
+    elif "Android" in ua:
+        os_ = "Android"
+    elif "Windows" in ua:
+        os_ = "Windows"
+    elif "Mac OS X" in ua or "Macintosh" in ua:
+        os_ = "macOS"
+    elif "Linux" in ua or "X11" in ua:
+        os_ = "Linux"
+    else:
+        os_ = ""
+    for token, name in (("Edg", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("FxiOS", "Firefox"),
+                        ("CriOS", "Chrome"), ("Chrome/", "Chrome"), ("Safari/", "Safari")):
+        if token in ua:
+            browser = name
+            break
+    else:
+        browser = ""
+    return " · ".join(x for x in (browser, os_) if x) or "unknown browser"
 
 
 def qr_text(data: str) -> str:
@@ -194,21 +271,27 @@ def _expired(dev: dict, now: datetime) -> bool:
     return now - last > timedelta(days=DEVICE_IDLE_DAYS)
 
 
+def _clean_name(name: str | None) -> str:
+    return " ".join((name or "").split())[:60] or "browser"
+
+
 def device_public(dev: dict) -> dict:
     last = datetime.fromisoformat(dev["last_used"])
-    return {"id": dev["id"], "name": dev["name"], "scope": dev["scope"], "created_at": dev["created_at"],
-            "last_used": dev["last_used"], "expires_at": _iso(last + timedelta(days=DEVICE_IDLE_DAYS))}
+    seen = max(last, _seen.get(dev["id"], last))
+    return {"id": dev["id"], "name": dev["name"], "scope": dev["scope"], "agent": dev.get("agent", ""),
+            "created_at": dev["created_at"], "last_used": _iso(seen),
+            "active": (_now() - seen).total_seconds() < ACTIVE_SECONDS,
+            "expires_at": _iso(last + timedelta(days=DEVICE_IDLE_DAYS))}
 
 
-def add_device(name: str, scope: str) -> tuple[str, dict]:
+def add_device(name: str, scope: str, agent: str = "") -> tuple[str, dict]:
     """Signs a device in: returns its token (only in the cookie, never stored) and its record."""
     if scope not in SCOPES:
         raise ValueError("scope must be 'read' or 'run'")
-    name = " ".join((name or "").split())[:60] or "browser"
     token = secrets.token_urlsafe(32)
     now = _iso(_now())
-    dev = {"id": secrets.token_hex(4), "name": name, "scope": scope, "hash": _hash(token),
-           "created_at": now, "last_used": now}
+    dev = {"id": secrets.token_hex(4), "name": _clean_name(name), "scope": scope, "hash": _hash(token),
+           "agent": " ".join((agent or "").split())[:60], "created_at": now, "last_used": now}
     with _lock:
         d = load()
         live = [x for x in d["devices"] if not _expired(x, _now())]
@@ -232,6 +315,7 @@ def device_for(token: str | None) -> tuple[dict | None, bool]:
                     d["devices"] = [x for x in d["devices"] if x is not dev]
                     _save(d)
                     return None, False
+                _seen[dev["id"]] = now
                 touched = now - datetime.fromisoformat(dev["last_used"]) > _TOUCH_EVERY
                 if touched:
                     dev["last_used"] = _iso(now)
@@ -251,7 +335,7 @@ def revoke(ref: str | None = None, all: bool = False) -> list[dict]:
         d = load()
         if all:
             gone, d["devices"] = d["devices"], []
-            d["pairings"] = []                  # nor can a QR shown earlier sign anyone in
+            d["requests"] = []                  # nor can a request sent earlier be approved
         else:
             ref = (ref or "").strip()
             gone = [x for x in d["devices"] if x["id"] == ref] or [x for x in d["devices"] if x["name"] == ref]
@@ -262,6 +346,20 @@ def revoke(ref: str | None = None, all: bool = False) -> list[dict]:
             d["devices"] = [x for x in d["devices"] if x is not gone[0]]
         _save(d)
     return [{"id": x["id"], "name": x["name"]} for x in gone]
+
+
+def set_scope(dev_id: str, scope: str) -> dict:
+    """Changes what a signed-in device may do, without signing it out."""
+    if scope not in SCOPES:
+        raise ValueError("scope must be 'read' or 'run'")
+    with _lock:
+        d = load()
+        dev = next((x for x in d["devices"] if x["id"] == dev_id), None)
+        if not dev or _expired(dev, _now()):
+            raise LookupError(f"No signed-in device '{dev_id}' (qb remote devices)")
+        dev["scope"] = scope
+        _save(d)
+    return device_public(dev)
 
 
 def allow_host(host: str) -> list[str]:
