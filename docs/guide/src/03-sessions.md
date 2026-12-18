@@ -28,7 +28,7 @@ In the list, the project shows as the name of the folder the session started in.
 
 ### Claude Code in the browser
 
-![▶ Open here: Claude Code in a terminal inside the page (in the sandbox, a stand-in that replays the end of the conversation)](../img/08-terminal.png)
+![▶ Open here: Claude Code in a terminal inside the page, one tab per open session (in the sandbox, a stand-in that replays the end of the conversation)](../img/08-terminal.png)
 
 **▶ Open here** gives you Claude Code without leaving the page: the real `claude --resume`, in a terminal
 inside the browser. You type exactly as you would in your own terminal, slash commands and permission

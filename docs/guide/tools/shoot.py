@@ -19,6 +19,9 @@ FORBIDDEN = {s.lower() for s in (getpass.getuser(), socket.gethostname(), os.pat
 leaks = []
 AUTH = "160a08bd"
 only = set(sys.argv[1:])
+CLOSE_TERMS = """fetch('/api/terminals', {headers: {'X-Quirebook': '1'}}).then(r => r.json())
+    .then(l => Promise.all((l.terminals || l).map(t => fetch('/api/terminals/' + (t.tid || t.id),
+          {method: 'DELETE', headers: {'X-Quirebook': '1'}}))))"""
 
 
 def main():
@@ -79,15 +82,20 @@ def main():
         shot("37-shortcuts", "#/", before=lambda: (pg.keyboard.press("?"), pg.wait_for_timeout(400)))
         # last: it starts the fake `claude` in a browser terminal, then closes it again
         if not only or "08-terminal" in only:
-            pg.goto(BASE + f"#/session/{sid}")
-            pg.wait_for_timeout(800)
-            pg.locator("[data-act='webterm']").first.click(timeout=5000)
-            pg.wait_for_url("**/#/term/*", timeout=5000)
-            pg.wait_for_timeout(2500)
-            shot("08-terminal", wait=0)
-            pg.evaluate("""fetch('/api/terminals', {headers: {'X-Quirebook': '1'}}).then(r => r.json())
-                .then(l => Promise.all((l.terminals || l).map(t => fetch('/api/terminals/' + (t.tid || t.id),
-                      {method: 'DELETE', headers: {'X-Quirebook': '1'}}))))""")
+            pg.evaluate(CLOSE_TERMS)       # left over from an interrupted run
+            pg.wait_for_timeout(1000)
+            # two sessions open, so the tab strip shows: first a second one, then the auth session
+            other = pg.evaluate("""fetch('/api/sessions').then(r => r.json()).then(l => (l.sessions || l)
+                .find(s => s.session_id.startsWith('0b7aa37f')).session_id)""")
+            for s in (other, sid):
+                pg.goto(BASE + f"#/session/{s}")
+                pg.wait_for_timeout(800)
+                pg.locator("[data-act='webterm']").first.click(timeout=5000)
+                pg.wait_for_url("**/#/term/*", timeout=5000)
+                pg.wait_for_timeout(2500)
+            pg.locator("#tstats", has_text="context").wait_for(timeout=15000)  # the stats bar: first poll
+            shot("08-terminal", wait=300)
+            pg.evaluate(CLOSE_TERMS)
         b.close()
         if errors:
             print("page errors:", errors)

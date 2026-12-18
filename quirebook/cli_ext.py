@@ -599,7 +599,7 @@ def cmd_remote(args):
     else:  # ls
         d = remote.load()
         print("Access to this machine:", "key set" if d.get("key") else "no key yet (qb remote key)")
-        print(f"Signed-in devices: {len(remote.devices())} (qb remote devices)")
+        print(f"Linked devices: {len(remote.devices())} (qb remote devices)")
         print("Allowed host names:", ", ".join(d["hosts"]) or "(none)")
         print("Remote servers:")
         for r in d["remotes"]:
